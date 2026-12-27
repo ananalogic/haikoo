@@ -256,7 +256,9 @@ export function extractHaikuVisualState(
       const prevCount = familyCounts.get(item.profile.familyId) ?? 0;
       familyOccurrence = prevCount + 1;
       familyCounts.set(item.profile.familyId, familyOccurrence);
-      if (!familyRootInfo.has(item.profile.familyId)) {
+      // Anchor the family's branch at the 2nd word (the word that actually triggers branching)
+      // so branches distribute naturally around the entire 1-to-11 circle instead of piling up on Line 1!
+      if (familyOccurrence === 2 || !familyRootInfo.has(item.profile.familyId)) {
         familyRootInfo.set(item.profile.familyId, {
           angle,
           profile: item.profile,

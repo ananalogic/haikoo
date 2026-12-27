@@ -26,23 +26,35 @@ interface RingWordNode {
   releasing: boolean;
 }
 
-interface TendrilDef {
+interface PrimaryLimbDef {
   angleOffset: number;
   lengthFactor: number;
   baseWidth: number;
   curve1: number;
   curve2: number;
-  forkAt: number; // 0 = no fork, 0.35..0.68 = fork position
-  forkSign: number;
-  forkAngle: number;
-  forkLenRatio: number;
   bulbTip: number;
-  inward: boolean;
   phase: number;
   useSecondary: boolean;
+  // Generation-2 (3rd word) forks growing directly off this limb's mid/tip!
+  gen2Forks: Array<{
+    attachT: number; // 0.55..0.95 along parent limb
+    angleDelta: number;
+    lengthFactor: number;
+    curve: number;
+    bulbTip: number;
+    useSecondary: boolean;
+    // Generation-3 (4th+ word) tertiary twigs growing off this Gen-2 fork!
+    gen3Twigs: Array<{
+      attachT: number;
+      angleDelta: number;
+      lengthFactor: number;
+      curve: number;
+    }>;
+  }>;
 }
 
 interface SplatterDef {
+  minGen: 1 | 2 | 3;
   angleOffset: number;
   distFactor: number;
   radius: number;
@@ -55,12 +67,16 @@ interface BranchCluster {
   targetAngle: number;
   currentAngle: number;
   targetCount: number;
-  currentGrowth: number; // smoothly animates 0 -> 1 (2 words) -> 1.55 (3+ words)
+  /** Independent additive growth channels so adding a 3rd/4th word EXTENDS without refreshing existing limbs */
+  gen1Growth: number; // 2+ words: compact starter shoot (0 -> 1)
+  gen2Growth: number; // 3+ words: forked 2nd-gen extensions off starter tips (0 -> 1)
+  gen3Growth: number; // 4+ words: tertiary outer twigs & inward hooks (0 -> 1)
   color1: [number, number, number];
   color2: [number, number, number];
   swirlVelocity: number;
   seed: number;
-  tendrils: TendrilDef[];
+  limbs: PrimaryLimbDef[];
+  flankLimbs: PrimaryLimbDef[]; // Extra flanking shoots added at Gen 2 (3rd word)
   splatters: SplatterDef[];
   releasing: boolean;
 }
@@ -141,62 +157,96 @@ function srgbChannelToLinear(c: number): number {
 }
 
 /**
- * Generates deterministic, organic Arrival-style sinuous ink tendrils & pinpoint splatters
- * for a category branch knot.
+ * Generates deterministic, hierarchical 3-generation organic Arrival ink branches:
+ * - Gen 1 (2 words): 2 compact starter shoots + 5 fine droplets
+ * - Gen 2 (3 words): 2 long Y-forks extending directly off each starter limb + 2 flanking shoots + 10 droplets
+ * - Gen 3 (4+ words): Tertiary outer sub-twigs branching off Gen-2 forks + outer splatter spray
  */
 function generateBranchGeometry(seed: number): {
-  tendrils: TendrilDef[];
+  limbs: PrimaryLimbDef[];
+  flankLimbs: PrimaryLimbDef[];
   splatters: SplatterDef[];
 } {
   const rng = seededRand(seed);
-  const tendrils: TendrilDef[] = [];
+
+  const makeLimb = (angleOffset: number, lenMin: number, lenRange: number, widthMin: number, useSec: boolean): PrimaryLimbDef => ({
+    angleOffset,
+    lengthFactor: lenMin + rng() * lenRange,
+    baseWidth: widthMin + rng() * 1.8,
+    curve1: (rng() - 0.5) * 0.85,
+    curve2: (rng() - 0.5) * 1.05,
+    bulbTip: 1.15 + rng() * 0.9,
+    phase: rng() * Math.PI * 2,
+    useSecondary: useSec,
+    gen2Forks: [
+      {
+        attachT: 0.62 + rng() * 0.25,
+        angleDelta: -(0.32 + rng() * 0.36),
+        lengthFactor: 0.68 + rng() * 0.36,
+        curve: (rng() - 0.5) * 0.9,
+        bulbTip: 1.1 + rng() * 1.1,
+        useSecondary: !useSec,
+        gen3Twigs: [
+          {
+            attachT: 0.58 + rng() * 0.28,
+            angleDelta: -(0.38 + rng() * 0.32),
+            lengthFactor: 0.55 + rng() * 0.28,
+            curve: (rng() - 0.5) * 0.8,
+          },
+          {
+            attachT: 0.78 + rng() * 0.18,
+            angleDelta: 0.34 + rng() * 0.32,
+            lengthFactor: 0.48 + rng() * 0.24,
+            curve: (rng() - 0.5) * 0.8,
+          },
+        ],
+      },
+      {
+        attachT: 0.82 + rng() * 0.15,
+        angleDelta: 0.28 + rng() * 0.38,
+        lengthFactor: 0.72 + rng() * 0.42,
+        curve: (rng() - 0.5) * 0.95,
+        bulbTip: 1.2 + rng() * 1.1,
+        useSecondary: useSec,
+        gen3Twigs: [
+          {
+            attachT: 0.65 + rng() * 0.25,
+            angleDelta: 0.36 + rng() * 0.35,
+            lengthFactor: 0.52 + rng() * 0.28,
+            curve: (rng() - 0.5) * 0.85,
+          },
+        ],
+      },
+    ],
+  });
+
+  // Gen-1 starter shoots (small, clean pair on 2nd word)
+  const limbs: PrimaryLimbDef[] = [
+    makeLimb(-0.18 + (rng() - 0.5) * 0.12, 0.44, 0.18, 2.8, false),
+    makeLimb(0.2 + (rng() - 0.5) * 0.12, 0.38, 0.18, 2.4, true),
+  ];
+
+  // Extra flanking shoots that sprout when branch reaches Gen 2 (3rd word)
+  const flankLimbs: PrimaryLimbDef[] = [
+    makeLimb(-0.56 + (rng() - 0.5) * 0.16, 0.52, 0.24, 2.3, true),
+    makeLimb(0.58 + (rng() - 0.5) * 0.16, 0.48, 0.24, 2.1, false),
+  ];
+
   const splatters: SplatterDef[] = [];
-
-  // Up to 9 whip-like tendrils (first 4 active at count=2, up to 8-9 active at count>=3)
-  for (let i = 0; i < 9; i++) {
-    const isPrimary = i < 4;
-    const isSmallInwardHook = i === 3 || i === 7;
-    const spread = isPrimary
-      ? (i - 1.5) * 0.24 + (rng() - 0.5) * 0.14
-      : (rng() - 0.5) * 0.85;
-
-    tendrils.push({
-      angleOffset: spread,
-      lengthFactor: isSmallInwardHook
-        ? 0.26 + rng() * 0.22
-        : isPrimary
-          ? 0.68 + rng() * 0.52
-          : 0.45 + rng() * 0.65,
-      baseWidth: isSmallInwardHook
-        ? 2.2 + rng() * 1.8
-        : isPrimary
-          ? 3.8 + rng() * 3.6
-          : 2.0 + rng() * 2.6,
-      curve1: (rng() - 0.5) * 1.15,
-      curve2: (rng() - 0.5) * 1.35,
-      forkAt: rng() > 0.35 ? 0.38 + rng() * 0.3 : 0,
-      forkSign: rng() > 0.5 ? 1 : -1,
-      forkAngle: 0.38 + rng() * 0.48,
-      forkLenRatio: 0.38 + rng() * 0.28,
-      bulbTip: rng() > 0.3 ? 1.35 + rng() * 1.45 : 0.4,
-      inward: isSmallInwardHook,
+  for (let i = 0; i < 24; i++) {
+    const minGen: 1 | 2 | 3 = i < 5 ? 1 : i < 15 ? 2 : 3;
+    const distBase = minGen === 1 ? 0.28 : minGen === 2 ? 0.55 : 0.88;
+    splatters.push({
+      minGen,
+      angleOffset: (rng() - 0.5) * (minGen === 1 ? 0.55 : 1.05),
+      distFactor: distBase + rng() * 0.45,
+      radius: 0.8 + Math.pow(rng(), 1.7) * (minGen === 1 ? 1.8 : 2.5),
       phase: rng() * Math.PI * 2,
       useSecondary: i % 2 === 1,
     });
   }
 
-  // Fine pinpoint ink splatter droplets sprayed outward around the knot
-  for (let i = 0; i < 24; i++) {
-    splatters.push({
-      angleOffset: (rng() - 0.5) * 0.95,
-      distFactor: 0.22 + Math.pow(rng(), 0.75) * 1.15,
-      radius: 0.75 + Math.pow(rng(), 1.8) * 2.6,
-      phase: rng() * Math.PI * 2,
-      useSecondary: i % 3 === 0,
-    });
-  }
-
-  return { tendrils, splatters };
+  return { limbs, flankLimbs, splatters };
 }
 
 /**
@@ -380,8 +430,11 @@ export class NebulaRenderer {
 
       if (profile.category !== 'function') {
         const fid = profile.familyId || 'cosmos';
-        familyCounts.set(fid, (familyCounts.get(fid) ?? 0) + 1);
-        if (!familyRoot.has(fid)) {
+        const nextFamCount = (familyCounts.get(fid) ?? 0) + 1;
+        familyCounts.set(fid, nextFamCount);
+        // Anchor the family's branch at the 2nd word (the exact word that triggers branching)
+        // so branches spread naturally across right, bottom, and left of the circle!
+        if (nextFamCount === 2 || !familyRoot.has(fid)) {
           familyRoot.set(fid, {
             angle: targetAngle,
             color1: c1,
@@ -457,7 +510,9 @@ export class NebulaRenderer {
         existingBranch.swirlVelocity = root.swirlVelocity;
         if (immediate) {
           existingBranch.currentAngle = root.angle;
-          existingBranch.currentGrowth = count >= 3 ? 1.48 : 1.0;
+          existingBranch.gen1Growth = 1;
+          existingBranch.gen2Growth = count >= 3 ? 1 : 0;
+          existingBranch.gen3Growth = count >= 4 ? 1 : 0;
         }
       } else {
         const geom = generateBranchGeometry(root.seed ^ 0x51a7b3);
@@ -466,12 +521,15 @@ export class NebulaRenderer {
           targetAngle: root.angle,
           currentAngle: root.angle,
           targetCount: count,
-          currentGrowth: immediate ? (count >= 3 ? 1.48 : 1.0) : 0.02,
+          gen1Growth: immediate ? 1 : 0.02,
+          gen2Growth: immediate && count >= 3 ? 1 : 0,
+          gen3Growth: immediate && count >= 4 ? 1 : 0,
           color1: root.color1,
           color2: root.color2,
           swirlVelocity: root.swirlVelocity,
           seed: root.seed,
-          tendrils: geom.tendrils,
+          limbs: geom.limbs,
+          flankLimbs: geom.flankLimbs,
           splatters: geom.splatters,
           releasing: false,
         });
@@ -578,12 +636,18 @@ export class NebulaRenderer {
     }
 
     for (const [fid, br] of this.branches.entries()) {
-      const goalGrowth = br.releasing ? 0 : br.targetCount >= 3 ? 1.48 : 1.0;
-      br.currentGrowth +=
-        (goalGrowth - br.currentGrowth) * (1 - Math.exp(-(br.releasing ? 4.2 : 3.2) * dt));
+      const g1Target = br.releasing ? 0 : 1;
+      const g2Target = br.releasing ? 0 : br.targetCount >= 3 ? 1 : 0;
+      const g3Target = br.releasing ? 0 : br.targetCount >= 4 ? 1 : 0;
+
+      const rate = br.releasing ? 4.4 : 2.9;
+      br.gen1Growth += (g1Target - br.gen1Growth) * (1 - Math.exp(-rate * dt));
+      br.gen2Growth += (g2Target - br.gen2Growth) * (1 - Math.exp(-(rate * 0.85) * dt));
+      br.gen3Growth += (g3Target - br.gen3Growth) * (1 - Math.exp(-(rate * 0.78) * dt));
+
       br.currentAngle +=
         (br.targetAngle - br.currentAngle) * (1 - Math.exp(-3.8 * dt));
-      if (br.releasing && br.currentGrowth < 0.015) {
+      if (br.releasing && br.gen1Growth < 0.015 && br.gen2Growth < 0.015) {
         this.branches.delete(fid);
       }
     }
@@ -685,12 +749,13 @@ export class NebulaRenderer {
         }
       }
 
-      // Dramatic organic ink-splash knot swell at each active outward category branch
+      // Organic ink-splash knot swell scales cleanly with branch complexity (Gen 1 -> Gen 2 -> Gen 3)
       for (const br of this.branches.values()) {
         const d = Math.abs(angle - br.currentAngle);
-        if (d < 0.24) {
-          const bell = Math.cos((d / 0.24) * Math.PI * 0.5);
-          width += bell * bell * br.currentGrowth * 11.5 * unit;
+        if (d < 0.22) {
+          const bell = Math.cos((d / 0.22) * Math.PI * 0.5);
+          const complexity = br.gen1Growth * 0.65 + br.gen2Growth * 0.55 + br.gen3Growth * 0.4;
+          width += bell * bell * complexity * 10.5 * unit;
         }
       }
 
@@ -788,28 +853,32 @@ export class NebulaRenderer {
       fillInkRibbon(ctx, pts, rgbStr(n.color1, 0.88 * fadeOut));
     }
 
-    // 4. OUTWARD CATEGORY TREE BRANCHES — ORGANIC INK SPLASH KNOTS + WHIP-LIKE SINUOUS TENDRILS + SPLATTERS
+    // 4. OUTWARD CATEGORY TREE BRANCHES — ADDITIVE 3-GENERATION GROWTH
+    //    Gen 1 (2 words): compact starter shoot
+    //    Gen 2 (3 words): starter limbs stay put + long forked extensions grow directly off their tips + flanking limbs
+    //    Gen 3 (4+ words): tertiary outer twigs bloom off Gen-2 forks + deeper splatter canopy
     for (const br of this.branches.values()) {
-      const growth = br.currentGrowth;
-      if (growth <= 0.02) continue;
+      const g1 = br.gen1Growth;
+      const g2 = br.gen2Growth;
+      const g3 = br.gen3Growth;
+      if (g1 <= 0.02) continue;
 
       const knotR = ringRadiusAt(br.currentAngle);
       const kx = cx + Math.cos(br.currentAngle) * knotR;
       const ky = cy + Math.sin(br.currentAngle) * knotR;
 
-      // 4a. Organic ink-splash knot pooling right on the ring (like Image 2 & 3's bold splash bursts)
-      const knotRadius = (8.5 + growth * 6.5) * unit;
+      // 4a. Organic ink-splash knot pooling on the ring (starts compact at 2 words, swells richer at 3-4+ words)
+      const knotRadius = (5.5 + g1 * 3.8 + g2 * 3.6 + g3 * 2.4) * unit;
       ctx.beginPath();
       const knotVerts = 18;
       for (let v = 0; v <= knotVerts; v++) {
         const theta = (v / knotVerts) * Math.PI * 2;
         const wave =
           1.0 +
-          0.26 * Math.sin(theta * 3 + br.seed + elapsed * 0.75 * br.swirlVelocity) +
-          0.18 * Math.cos(theta * 5 - elapsed * 0.55);
-        // Stretch knot slightly along the ring tangent
-        const lx = Math.cos(theta) * knotRadius * 1.28 * wave;
-        const ly = Math.sin(theta) * knotRadius * 0.88 * wave;
+          0.25 * Math.sin(theta * 3 + br.seed + elapsed * 0.72 * br.swirlVelocity) +
+          0.16 * Math.cos(theta * 5 - elapsed * 0.52);
+        const lx = Math.cos(theta) * knotRadius * 1.24 * wave;
+        const ly = Math.sin(theta) * knotRadius * 0.86 * wave;
         const cosA = Math.cos(br.currentAngle + Math.PI * 0.5);
         const sinA = Math.sin(br.currentAngle + Math.PI * 0.5);
         const px = kx + lx * cosA - ly * sinA;
@@ -821,118 +890,158 @@ export class NebulaRenderer {
       ctx.fillStyle = rgbStr(br.color1, 0.94 * fadeOut);
       ctx.fill();
 
-      // 4b. Sharp, sinuous, whip-like curved ink tendrils shooting outward (and subtle short inner hooks)
-      const activeTendrilCount = growth > 1.15 ? br.tendrils.length : Math.min(5, br.tendrils.length);
-      const maxBranchReach = minDim * (0.125 + Math.min(1.6, growth) * 0.055);
+      const baseReach = minDim * 0.14;
 
-      for (let tIdx = 0; tIdx < activeTendrilCount; tIdx++) {
-        const td = br.tendrils[tIdx];
-        const tierGate = tIdx < 5 ? Math.min(1, growth) : Math.max(0, Math.min(1, (growth - 0.95) * 1.9));
-        if (tierGate <= 0.02) continue;
+      // Helper to trace & draw an organic curved ink stroke and return sampled anchor points for child generations
+      const drawCurvedInkStroke = (
+        ox: number,
+        oy: number,
+        startDir: number,
+        length: number,
+        startW: number,
+        curve1: number,
+        curve2: number,
+        bulbTip: number,
+        phase: number,
+        col: [number, number, number],
+        alphaScale = 1,
+      ): Array<{ x: number; y: number; dir: number }> => {
+        const steps = 14;
+        const pts: Array<{ x: number; y: number; w: number }> = [];
+        const spine: Array<{ x: number; y: number; dir: number }> = [];
+        let px = ox;
+        let py = oy;
 
-        const baseDir = td.inward
-          ? br.currentAngle + Math.PI + td.angleOffset * 0.65
-          : br.currentAngle + td.angleOffset;
+        for (let s = 0; s <= steps; s++) {
+          const k = s / steps;
+          const bend =
+            curve1 * k * k + Math.sin(k * Math.PI * 1.5 + phase) * curve2 * 0.24 * k;
+          const dir = startDir + bend;
 
-        const totalLen = maxBranchReach * td.lengthFactor * tierGate;
-        const col = td.useSecondary ? br.color2 : br.color1;
-        const liveFlex = Math.sin(elapsed * 0.85 * br.swirlVelocity + td.phase) * 0.14;
-
-        const drawWhipTendril = (
-          ox: number,
-          oy: number,
-          startDir: number,
-          length: number,
-          startW: number,
-          bulbFactor: number,
-          allowFork: boolean,
-        ) => {
-          const steps = 16;
-          const pts: Array<{ x: number; y: number; w: number }> = [];
-          let px = ox;
-          let py = oy;
-          let forkX = ox;
-          let forkY = oy;
-          let forkDir = startDir;
-          const forkStep = Math.floor(steps * td.forkAt);
-
-          for (let s = 0; s <= steps; s++) {
-            const k = s / steps;
-            const bend =
-              (td.curve1 + liveFlex) * k * k +
-              Math.sin(k * Math.PI * 1.6 + td.phase) * td.curve2 * 0.28 * k;
-            const dir = startDir + bend;
-
-            // Taper sharply like calligraphy ink, with optional organic bulbous ink-droplet tip (Image 2 & 3!)
-            let w = startW * Math.pow(1 - k, 1.25) + 0.65 * unit;
-            if (k > 0.86 && bulbFactor > 0.8) {
-              const tipK = (k - 0.86) / 0.14;
-              w += Math.sin(tipK * Math.PI) * bulbFactor * 1.65 * unit;
-            }
-            pts.push({ x: px, y: py, w: w * fadeOut });
-
-            if (allowFork && td.forkAt > 0 && s === forkStep) {
-              forkX = px;
-              forkY = py;
-              forkDir = dir;
-            }
-
-            const stepLen = length / steps;
-            px += Math.cos(dir) * stepLen;
-            py += Math.sin(dir) * stepLen;
+          let w = startW * Math.pow(1 - k, 1.2) + 0.55 * unit;
+          if (k > 0.85 && bulbTip > 0.8) {
+            const tipK = (k - 0.85) / 0.15;
+            w += Math.sin(tipK * Math.PI) * bulbTip * 1.35 * unit;
           }
+          pts.push({ x: px, y: py, w: w * fadeOut });
+          spine.push({ x: px, y: py, dir });
 
-          fillInkRibbon(ctx, pts, rgbStr(col, 0.92 * fadeOut));
+          const stepLen = length / steps;
+          px += Math.cos(dir) * stepLen;
+          py += Math.sin(dir) * stepLen;
+        }
 
-          // Terminal ink bead droplet at the end of bulbous tendrils
-          if (bulbFactor > 0.8) {
-            ctx.beginPath();
-            ctx.arc(px, py, bulbFactor * 1.45 * unit * fadeOut, 0, Math.PI * 2);
-            ctx.fillStyle = rgbStr(col, 0.92 * fadeOut);
-            ctx.fill();
-          }
+        fillInkRibbon(ctx, pts, rgbStr(col, 0.92 * alphaScale * fadeOut));
+        if (bulbTip > 0.8) {
+          ctx.beginPath();
+          ctx.arc(px, py, bulbTip * 1.25 * unit * fadeOut, 0, Math.PI * 2);
+          ctx.fillStyle = rgbStr(col, 0.92 * alphaScale * fadeOut);
+          ctx.fill();
+        }
+        return spine;
+      };
 
-          // Recursive organic sub-fork branch
-          if (allowFork && td.forkAt > 0 && length > 24 * unit) {
-            drawWhipTendril(
-              forkX,
-              forkY,
-              forkDir + td.forkSign * (td.forkAngle + liveFlex * 0.6),
-              length * td.forkLenRatio,
-              startW * 0.56,
-              bulbFactor * 0.78,
-              false,
-            );
-          }
-        };
+      const renderLimbTree = (limb: PrimaryLimbDef, limbGrowth: number, allowChildGens: boolean) => {
+        if (limbGrowth <= 0.02) return;
+        const liveFlex = Math.sin(elapsed * 0.82 * br.swirlVelocity + limb.phase) * 0.12;
+        const dir = br.currentAngle + limb.angleOffset;
+        const col = limb.useSecondary ? br.color2 : br.color1;
+        const len = baseReach * limb.lengthFactor * limbGrowth;
 
-        drawWhipTendril(
-          kx + Math.cos(baseDir) * (knotRadius * 0.45),
-          ky + Math.sin(baseDir) * (knotRadius * 0.45),
-          baseDir,
-          totalLen,
-          td.baseWidth * unit * (0.75 + 0.25 * tierGate),
-          td.bulbTip,
-          !td.inward,
+        // Draw Generation-1 limb (stays steady once grown!)
+        const spine1 = drawCurvedInkStroke(
+          kx + Math.cos(dir) * (knotRadius * 0.42),
+          ky + Math.sin(dir) * (knotRadius * 0.42),
+          dir,
+          len,
+          limb.baseWidth * unit,
+          limb.curve1 + liveFlex,
+          limb.curve2,
+          // Soften tip bulb slightly once Gen-2 forks grow smoothly out of it
+          limb.bulbTip * (1 - g2 * 0.35),
+          limb.phase,
+          col,
         );
+
+        // Generation 2 (3rd word): Extend directly off the Gen-1 limb into long forked branches!
+        if (allowChildGens && g2 > 0.02) {
+          for (const f2 of limb.gen2Forks) {
+            const anchorIdx = Math.min(
+              spine1.length - 1,
+              Math.max(1, Math.floor(f2.attachT * (spine1.length - 1))),
+            );
+            const anchor = spine1[anchorIdx];
+            const f2Col = f2.useSecondary ? br.color2 : br.color1;
+            const f2Len = baseReach * f2.lengthFactor * g2;
+
+            const spine2 = drawCurvedInkStroke(
+              anchor.x,
+              anchor.y,
+              anchor.dir + f2.angleDelta + liveFlex * 0.65,
+              f2Len,
+              limb.baseWidth * 0.64 * unit,
+              f2.curve + liveFlex * 0.8,
+              limb.curve2 * 0.6,
+              f2.bulbTip,
+              limb.phase + 1.3,
+              f2Col,
+              0.94,
+            );
+
+            // Generation 3 (4th+ word): Tertiary outer twigs sprouting directly off Gen-2 forks!
+            if (g3 > 0.02) {
+              for (const tw of f2.gen3Twigs) {
+                const twIdx = Math.min(
+                  spine2.length - 1,
+                  Math.max(1, Math.floor(tw.attachT * (spine2.length - 1))),
+                );
+                const twAnchor = spine2[twIdx];
+                drawCurvedInkStroke(
+                  twAnchor.x,
+                  twAnchor.y,
+                  twAnchor.dir + tw.angleDelta + liveFlex * 0.8,
+                  baseReach * tw.lengthFactor * g3,
+                  limb.baseWidth * 0.38 * unit,
+                  tw.curve + liveFlex,
+                  0.35,
+                  0.95,
+                  limb.phase + 2.7,
+                  f2Col,
+                  0.88,
+                );
+              }
+            }
+          }
+        }
+      };
+
+      // Always render the 2 compact Gen-1 starter limbs (and their Gen-2 / Gen-3 extensions!)
+      for (const limb of br.limbs) {
+        renderLimbTree(limb, g1, true);
       }
 
-      // 4c. Fine crisp ink splatter spray droplets around the branch knot (just like Image 2!)
-      const activeSplatterCount = Math.floor(
-        br.splatters.length * Math.min(1, growth * 0.72),
-      );
-      for (let sIdx = 0; sIdx < activeSplatterCount; sIdx++) {
-        const sp = br.splatters[sIdx];
-        const liveDrift = Math.sin(elapsed * 0.65 * br.swirlVelocity + sp.phase) * 3.5 * unit;
+      // At Gen 2 (3rd word), also sprout the 2 flanking shoots around the knot (which get Gen-3 extensions at 4+ words)
+      if (g2 > 0.02) {
+        for (const fl of br.flankLimbs) {
+          renderLimbTree(fl, g2, g3 > 0.02);
+        }
+      }
+
+      // 4b. Progressive splatter spray (sparse at Gen 1 -> fuller at Gen 2 -> rich outer spray at Gen 3)
+      for (const sp of br.splatters) {
+        const spGate = sp.minGen === 1 ? g1 : sp.minGen === 2 ? g2 : g3;
+        if (spGate <= 0.04) continue;
+
+        const liveDrift = Math.sin(elapsed * 0.65 * br.swirlVelocity + sp.phase) * 3.0 * unit;
         const dir = br.currentAngle + sp.angleOffset;
-        const dist = (knotRadius * 0.9 + maxBranchReach * sp.distFactor * 0.85) + liveDrift;
+        const dist = knotRadius * 0.9 + baseReach * sp.distFactor * (0.65 + 0.35 * spGate) + liveDrift;
         const sx = kx + Math.cos(dir) * dist;
         const sy = ky + Math.sin(dir) * dist;
         const col = sp.useSecondary ? br.color2 : br.color1;
 
         ctx.beginPath();
-        ctx.arc(sx, sy, sp.radius * unit * fadeOut, 0, Math.PI * 2);
-        ctx.fillStyle = rgbStr(col, 0.84 * fadeOut);
+        ctx.arc(sx, sy, sp.radius * spGate * unit * fadeOut, 0, Math.PI * 2);
+        ctx.fillStyle = rgbStr(col, 0.84 * spGate * fadeOut);
         ctx.fill();
       }
     }
