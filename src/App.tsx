@@ -113,13 +113,14 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [lines, activeLine, mode]);
 
-  // Extract semantic word tokens & procedural nebula seeds
+  // Extract semantic word tokens & procedural clockwise Heptapod ring seeds
   const visualState = useMemo(
     () =>
       extractHaikuVisualState(lines, {
         activeLine,
         includeActiveWord: mode === 'engraved' ? true : includeActiveWord,
         masterSeed,
+        isCommitted: mode === 'engraved',
       }),
     [lines, activeLine, includeActiveWord, mode, masterSeed],
   );
@@ -398,6 +399,7 @@ export const App: React.FC = () => {
     const fullVisual = extractHaikuVisualState(lines, {
       includeActiveWord: true,
       masterSeed,
+      isCommitted: true,
     });
 
     const id = `haiku-${now}-${Math.random().toString(36).slice(2, 7)}`;
@@ -448,6 +450,7 @@ export const App: React.FC = () => {
         : extractHaikuVisualState(poem.lines, {
             includeActiveWord: true,
             masterSeed: poem.masterSeed,
+            isCommitted: true,
           }).seeds;
 
     const renderer = rendererRef.current;

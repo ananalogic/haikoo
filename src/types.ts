@@ -1,13 +1,9 @@
+import type { ConceptualFamilyId } from './engine/lexicon';
+
 export type HaikuLines = [string, string, string];
 
 export type SemanticCategory =
-  | 'luminance'
-  | 'nocturnal'
-  | 'earth'
-  | 'water'
-  | 'fire'
-  | 'flora'
-  | 'emotion'
+  | ConceptualFamilyId
   | 'function'
   | 'fallback';
 
@@ -16,6 +12,8 @@ export interface WordVisualProfile {
   token: string;
   /** Normalized or lemmatized key */
   lemma: string;
+  /** Matched conceptual family from lexicon.js (ready for future category sub-branching) */
+  familyId: ConceptualFamilyId;
   category: SemanticCategory;
   /** Primary hue in degrees [0, 360) */
   hue: number;
@@ -23,7 +21,7 @@ export interface WordVisualProfile {
   secondaryHue: number;
   /** Saturation [0, 1] */
   saturation: number;
-  /** Target perceptual lightness [0, 1] — low (<0.3) paints deep dark pigments; high (>0.68) paints radiant glow */
+  /** Target perceptual lightness [0, 1] */
   luminance: number;
   /** Glow / bloom intensity [0, 1] */
   bloom: number;
@@ -40,10 +38,18 @@ export interface NebulaCloudSeed {
   lineIndex: number;
   tokenIndex: number;
   profile: WordVisualProfile;
-  /** Normalized anchor position [0.15..0.85] */
+  /** Clockwise polar angle along the Heptapod circle: 1 o'clock (-PI/3) -> 11 o'clock (+4PI/3) */
+  angle: number;
+  /** Normalized progress [0..1] along the 1-to-11 o'clock arc */
+  arcProgress: number;
+  /** Subtle organic radial offset from the invisible circle line */
+  radialJitter: number;
+  /** Count of how many times this conceptual family has appeared in this poem (1, 2, 3...) */
+  familyOccurrence: number;
+  /** Fallback normalized viewport coords (used for legacy archive compatibility) */
   anchorX: number;
   anchorY: number;
-  /** Base cloud radius in normalized viewport units */
+  /** Base splash radius in viewport-height units */
   radius: number;
 }
 
@@ -59,7 +65,7 @@ export interface SavedHaiku {
   lines: HaikuLines;
   syllables: [number, number, number];
   createdAt: number;
-  /** Full generative visual state so reopening faithfully recreates the poem's nebula */
+  /** Full generative visual state so reopening faithfully recreates the bound Heptapod gradient ring */
   tokens: WordVisualProfile[];
   cloudSeeds: NebulaCloudSeed[];
   masterSeed: number;

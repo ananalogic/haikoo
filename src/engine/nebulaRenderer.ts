@@ -1,15 +1,15 @@
 import type { NebulaCloudSeed } from '../types';
+import { HEPTA_RING_RADIUS } from './semantics';
 
-const MAX_CLOUDS = 20;
+const MAX_CLOUDS = 24;
 const LUM_W = 80;
 const LUM_H = 48;
 
 interface ActiveCloudNode {
   id: string;
-  anchorX: number;
-  anchorY: number;
-  engraveX: number;
-  engraveY: number;
+  targetAngle: number;
+  currentAngle: number;
+  radialJitter: number;
   currentX: number;
   currentY: number;
   radius: number;
@@ -80,7 +80,8 @@ varying vec2 vUv;
 
 uniform vec2 uResolution;
 uniform float uTime;
-uniform float uSafeZone;
+uniform float uRingRadius;
+uniform float uCommitted;
 uniform float uDissolve;
 uniform int uCloudCount;
 
@@ -124,42 +125,54 @@ float fbm(vec2 p) {
   mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
   for (int i = 0; i < 4; i++) {
     value += amp * (snoise(p) * 0.5 + 0.5);
-    p = rot * p * 2.03 + vec2(1.7, 9.2);
+    p = rot * p * 2.04 + vec2(1.7, 9.2);
     amp *= 0.5;
   }
   return value;
 }
 
 void main() {
-  // Flip Y so UV (0,0) matches top-left screen coordinates of cloud nodes
+  // Flip Y so UV (0,0) matches top-left screen coordinates
   vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
   float aspect = uResolution.x / max(1.0, uResolution.y);
 
   vec2 centered = uv - 0.5;
   vec2 aspectVec = vec2(centered.x * aspect, centered.y);
+  float pixelRadius = length(aspectVec);
 
-  // Domain-warped organic nebula coordinates
+  // Domain-warped organic liquid nebula coordinates (continuous living motion)
   float dissolveTurbulence = 1.0 + uDissolve * 1.9;
-  vec2 np = aspectVec * (2.15 * dissolveTurbulence);
+  vec2 np = aspectVec * (3.1 * dissolveTurbulence);
   float t = uTime;
 
   vec2 q = vec2(
-    fbm(np + vec2(0.0, t * 0.055)),
-    fbm(np + vec2(5.2, -t * 0.048))
+    fbm(np + vec2(0.0, t * 0.065)),
+    fbm(np + vec2(5.2, -t * 0.058))
   );
 
   vec2 r = vec2(
-    fbm(np * 1.35 + 1.65 * q + vec2(1.7, t * 0.075)),
-    fbm(np * 1.35 + 1.65 * q + vec2(8.3, -t * 0.065))
+    fbm(np * 1.4 + 1.65 * q + vec2(1.7, t * 0.085)),
+    fbm(np * 1.4 + 1.65 * q + vec2(8.3, -t * 0.075))
   );
 
-  float baseWisps = fbm(np * 1.1 + 1.55 * r);
-  float fineFilaments = smoothstep(0.28, 0.86, baseWisps + 0.25 * (r.x - 0.5));
+  float baseWisps = fbm(np * 1.15 + 1.55 * r);
+  float fineFilaments = smoothstep(0.26, 0.86, baseWisps + 0.24 * (r.x - 0.5));
 
-  // Center safe-zone elliptical repulsion mask (1.0 outside, 0.0 inside writing core when uSafeZone=1)
-  vec2 safeScale = vec2(aspectVec.x / max(0.28, min(0.46, aspect * 0.295)), aspectVec.y / 0.215);
-  float safeEllip = length(safeScale) + (baseWisps - 0.5) * 0.24;
-  float safeMask = mix(1.0, smoothstep(0.74, 1.44, safeEllip), uSafeZone);
+  // Soft organic ring-band confinement (NO drawn outline — purely keeps splashes hugging the invisible circle)
+  float radialWisp = (baseWisps - 0.5) * 0.072;
+  float ringDist = abs(pixelRadius - uRingRadius + radialWisp);
+  float bandWidth = mix(0.115, 0.132, uCommitted) + uDissolve * 0.14;
+  float ringEnvelope = 1.0 - smoothstep(bandWidth * 0.36, bandWidth, ringDist);
+
+  // Generous inner sanctuary protection so the centered poem always has crisp white breathing room
+  float innerSanctuary = smoothstep(uRingRadius * 0.62, uRingRadius * 0.84, pixelRadius + radialWisp * 0.65);
+
+  // Preserve the open top gap at 12 o'clock (between 11 o'clock and 1 o'clock)
+  // atan(x, -y) == 0.0 directly at 12 o'clock (top)
+  float angleFromTop = abs(atan(aspectVec.x, -aspectVec.y));
+  float topOpeningMask = smoothstep(0.24, 0.52, angleFromTop + (baseWisps - 0.5) * 0.14);
+
+  float spatialFieldMask = ringEnvelope * innerSanctuary * topOpeningMask;
 
   vec3 pigmentWeightedColor = vec3(0.0);
   float pigmentDensity = 0.0;
@@ -182,47 +195,59 @@ void main() {
     vec2 delta = uv - pr.xy;
     delta.x *= aspect;
 
-    // Local swirl distortion around cloud center
+    // Express local offset in (radial, tangential) coordinates relative to this splash's position on the circle
+    vec2 nodeVec = vec2((pr.x - 0.5) * aspect, pr.y - 0.5);
+    float nodeLen = max(0.001, length(nodeVec));
+    vec2 radDir = nodeVec / nodeLen;
+    vec2 tanDir = vec2(-radDir.y, radDir.x);
+
+    // Local fluid swirl warp confined tightly around the splash node
     float dist = length(delta);
-    float swirlAngle = swirl * (0.52 * sin(t * 0.35 + float(i) * 1.7) + 0.62 * (q.x - 0.5)) * exp(-dist * 2.1);
+    float swirlAngle = swirl * (0.48 * sin(t * 0.42 + float(i) * 1.7) + 0.55 * (q.x - 0.5)) * exp(-dist * 5.2);
     float cs = cos(swirlAngle);
     float sn = sin(swirlAngle);
     vec2 warpedDelta = mat2(cs, -sn, sn, cs) * delta;
-    warpedDelta += (r - 0.5) * (0.17 + 0.14 * uDissolve);
+    warpedDelta += (r - 0.5) * (0.068 + 0.10 * uDissolve);
 
-    // Keep cloud pockets spatially distinct so nocturnal indigos and golden stars swirl side-by-side without muddying
-    float rad = pr.z * (0.86 + uDissolve * 0.85);
-    float gauss = exp(-dot(warpedDelta, warpedDelta) / max(0.0018, 1.08 * rad * rad));
+    // Slightly elongated tangentially along the invisible circle so sequential words flow into a cohesive ring
+    float localRad = dot(warpedDelta, radDir);
+    float localTan = dot(warpedDelta, tanDir);
+    float rad = pr.z * (1.0 + uCommitted * 0.08 + uDissolve * 0.95);
+    float sigmaR = rad * 0.86;
+    float sigmaT = rad * 1.48;
 
-    // Modulate cloud body with billowing FBM wisps
-    float localNoise = fbm(warpedDelta * 3.5 + vec2(float(i) * 3.1, t * 0.085 * swirl) + q);
-    float cloudShape = gauss * mix(0.32, 1.38, smoothstep(0.16, 0.84, localNoise));
-    float density = cloudShape * strength * safeMask * (1.0 - uDissolve);
+    float ellipDist2 = (localRad * localRad) / max(0.0005, sigmaR * sigmaR)
+                     + (localTan * localTan) / max(0.0005, sigmaT * sigmaT);
+    float gauss = exp(-ellipDist2 * 0.62);
 
-    // Dual-hue iridescence within each word's swirl
-    float hueMix = smoothstep(0.20, 0.80, localNoise * 0.65 + r.y * 0.35);
+    // Modulate splash with living billowing FBM liquid marbling
+    float localNoise = fbm(warpedDelta * 5.6 + vec2(float(i) * 3.1, t * 0.11 * swirl) + q);
+    float cloudShape = gauss * mix(0.28, 1.45, smoothstep(0.16, 0.84, localNoise));
+    float density = cloudShape * strength * spatialFieldMask * (1.0 - uDissolve);
+
+    if (density <= 0.0001) continue;
+
+    float hueMix = smoothstep(0.20, 0.80, localNoise * 0.62 + r.y * 0.38);
     vec3 col = mix(c1.rgb, c2.rgb, hueMix);
 
     float colLum = dot(col, vec3(0.2126, 0.7152, 0.0722));
 
     if (colLum < 0.30) {
-      // Deep nocturnal pigments (night sky, void, shadow, obsidian) carve rich velvety depth
-      nocturnalColor += col * (density * 1.45);
-      nocturnalDensity += density * 1.45;
+      nocturnalColor += col * (density * 1.48);
+      nocturnalDensity += density * 1.48;
     } else {
       vec3 bodyCol = col;
-      if (colLum > 0.70) {
-        // Rich golden/cyan corona tint so bright tones remain visible on pure #FFFFFF paper
-        bodyCol = mix(col, col * vec3(0.99, 0.89, 0.72), 0.26);
+      if (colLum > 0.68) {
+        bodyCol = mix(col, col * vec3(0.98, 0.88, 0.74), 0.24);
       }
       pigmentWeightedColor += bodyCol * density;
       pigmentDensity += density;
     }
 
-    // Crisp luminous filament ribbons (stars, shines, gold, fire) weave through dark & mid swirls
+    // Subtle luminous marbled filaments moving within the splash
     float ridgeSignal = clamp(localNoise * 0.56 + fineFilaments * 0.58, 0.0, 1.0);
-    float sparkRidge = pow(ridgeSignal, 3.1);
-    emissiveGlow += col * (bloom * density * sparkRidge * 1.55);
+    float sparkRidge = pow(ridgeSignal, 3.0);
+    emissiveGlow += col * (bloom * density * sparkRidge * 1.35);
   }
 
   vec3 canvasWhite = vec3(1.0);
@@ -235,29 +260,22 @@ void main() {
 
   vec3 composed = canvasWhite;
 
-  // 1. Chromatic watercolor body against paper white
   if (pigmentDensity > 0.0001) {
     vec3 avgChromatic = pigmentWeightedColor / pigmentDensity;
-    float chromOpacity = smoothstep(0.0, 1.0, 1.0 - exp(-pigmentDensity * 1.45));
+    float chromOpacity = smoothstep(0.0, 1.0, 1.0 - exp(-pigmentDensity * 1.65));
     composed = mix(composed, avgChromatic, chromOpacity);
   }
 
-  // 2. Deep nocturnal clouds absorb light with rich midnight indigo/obsidian saturation
   if (nocturnalDensity > 0.0001) {
     vec3 avgNocturnal = nocturnalColor / nocturnalDensity;
-    float nocOpacity = smoothstep(0.0, 1.0, 1.0 - exp(-nocturnalDensity * 1.85));
+    float nocOpacity = smoothstep(0.0, 1.0, 1.0 - exp(-nocturnalDensity * 1.95));
     composed = mix(composed, avgNocturnal, nocOpacity);
   }
 
-  // 3. Emissive starlight & solar filaments glow vividly across nocturnal & chromatic clouds
-  float darkBoost = smoothstep(0.0, 0.8, nocturnalDensity);
-  float glowReceptivity = mix(0.35, 1.15, clamp(totalDensity * 0.55 + darkBoost * 0.65, 0.0, 1.0));
-  vec3 bloomContribution = emissiveGlow * glowReceptivity * safeMask * (1.0 - uDissolve);
-  composed = 1.0 - (1.0 - composed) * exp(-bloomContribution * 1.35);
-
-  // Subtle organic paper-white core preservation inside drafting safe zone
-  float centerClean = (1.0 - smoothstep(0.38, 0.94, safeEllip)) * uSafeZone;
-  composed = mix(composed, canvasWhite, centerClean * 0.97);
+  float darkBoost = smoothstep(0.0, 0.75, nocturnalDensity);
+  float glowReceptivity = mix(0.32, 1.05, clamp(totalDensity * 0.55 + darkBoost * 0.65, 0.0, 1.0));
+  vec3 bloomContribution = emissiveGlow * glowReceptivity * spatialFieldMask * (1.0 - uDissolve);
+  composed = 1.0 - (1.0 - composed) * exp(-bloomContribution * 1.25);
 
   gl_FragColor = vec4(clamp(composed, 0.0, 1.0), 1.0);
 }
@@ -271,13 +289,12 @@ export class NebulaRenderer {
   private program: WebGLProgram | null = null;
   private quadBuffer: WebGLBuffer | null = null;
 
-  // Low-res FBO for zero-stall ground-truth per-character luminance sampling
+  // Low-res FBO for live luminance sampling
   private lumFbo: WebGLFramebuffer | null = null;
   private lumTex: WebGLTexture | null = null;
   private lumPixels = new Uint8Array(LUM_W * LUM_H * 4);
   private lumGrid = new Float32Array(LUM_W * LUM_H).fill(1.0);
 
-  // Fallback 2D offscreen canvas for luminance if WebGL is unavailable
   private fallbackOffscreen: HTMLCanvasElement | null = null;
   private fallbackCtx: CanvasRenderingContext2D | null = null;
 
@@ -289,12 +306,12 @@ export class NebulaRenderer {
   private lastFrameTime = performance.now();
   private frameCounter = 0;
 
-  private targetSafeZone = 1.0;
-  private currentSafeZone = 1.0;
+  private targetCommitted = 0.0;
+  private currentCommitted = 0.0;
 
   private dissolving = false;
   private dissolveProgress = 0.0;
-  private dissolveDuration = 1.7;
+  private dissolveDuration = 1.65;
 
   private posRadData = new Float32Array(MAX_CLOUDS * 4);
   private col1Data = new Float32Array(MAX_CLOUDS * 4);
@@ -325,7 +342,6 @@ export class NebulaRenderer {
       return;
     }
 
-    // Graceful Canvas2D multi-layered metaball fallback
     this.gl = null;
     this.ctx2d = this.canvas.getContext('2d');
     this.fallbackOffscreen = document.createElement('canvas');
@@ -381,7 +397,8 @@ export class NebulaRenderer {
     this.uniforms = {
       uResolution: gl.getUniformLocation(prog, 'uResolution'),
       uTime: gl.getUniformLocation(prog, 'uTime'),
-      uSafeZone: gl.getUniformLocation(prog, 'uSafeZone'),
+      uRingRadius: gl.getUniformLocation(prog, 'uRingRadius'),
+      uCommitted: gl.getUniformLocation(prog, 'uCommitted'),
       uDissolve: gl.getUniformLocation(prog, 'uDissolve'),
       uCloudCount: gl.getUniformLocation(prog, 'uCloudCount'),
       uCloudPosRad: gl.getUniformLocation(prog, 'uCloudPosRad[0]'),
@@ -389,7 +406,6 @@ export class NebulaRenderer {
       uCloudCol2: gl.getUniformLocation(prog, 'uCloudCol2[0]'),
     };
 
-    // Create 80x48 luminance sampling FBO
     const tex = gl.createTexture();
     const fbo = gl.createFramebuffer();
     if (tex && fbo) {
@@ -432,21 +448,27 @@ export class NebulaRenderer {
     }
   }
 
-  public setSafeZone(enabled: boolean, immediate = false): void {
-    this.targetSafeZone = enabled ? 1.0 : 0.0;
+  /**
+   * Transitions between Drafting (`safeZone=true` -> `committed=0`) and Committed (`safeZone=false` -> `committed=1`).
+   */
+  public setSafeZone(drafting: boolean, immediate = false): void {
+    this.targetCommitted = drafting ? 0.0 : 1.0;
     if (immediate) {
-      this.currentSafeZone = this.targetSafeZone;
+      this.currentCommitted = this.targetCommitted;
     }
   }
 
+  private getEffectiveRingRadius(): number {
+    const aspect = this.canvas.width / Math.max(1, this.canvas.height);
+    return Math.min(HEPTA_RING_RADIUS, aspect * 0.37);
+  }
+
   /**
-   * Synchronizes active procedural cloud nodes with the poem's semantic word seeds.
-   * New words bloom smoothly in; deleted words decay gracefully.
+   * Synchronizes active procedural splash nodes along the clockwise 1-to-11 o'clock Heptapod circle.
    */
   public syncSeeds(seeds: NebulaCloudSeed[], immediate = false): void {
     const incomingIds = new Set(seeds.map((s) => s.id));
 
-    // Mark removed nodes for smooth fade-out
     for (const node of this.nodes) {
       if (!incomingIds.has(node.id)) {
         node.releasing = true;
@@ -455,34 +477,36 @@ export class NebulaRenderer {
     }
 
     const existingMap = new Map(this.nodes.map((n) => [n.id, n]));
+    const aspect = this.canvas.width / Math.max(1, this.canvas.height);
+    const ringR = this.getEffectiveRingRadius();
 
     for (let idx = 0; idx < seeds.length; idx++) {
       const seed = seeds[idx];
       const existing = existingMap.get(seed.id);
       const { profile } = seed;
 
-      // Boost saturation slightly for rich atmospheric watercolor presence
+      // Support legacy archived poems that might not have `angle` stored
+      const targetAngle =
+        typeof seed.angle === 'number'
+          ? seed.angle
+          : -Math.PI / 3 + (seeds.length > 1 ? (idx / (seeds.length - 1)) * ((5 * Math.PI) / 3) : 0);
+      const radialJitter = typeof seed.radialJitter === 'number' ? seed.radialJitter : 0;
+
       const c1 = hslToRgb(
         profile.hue,
-        Math.min(1, profile.saturation * 1.05),
+        Math.min(1, profile.saturation * 1.08),
         profile.luminance,
       );
       const c2 = hslToRgb(
         profile.secondaryHue,
-        Math.min(1, profile.saturation * 0.96),
-        Math.max(0.08, Math.min(0.9, profile.luminance + (profile.luminance < 0.3 ? 0.07 : -0.06))),
+        Math.min(1, profile.saturation * 0.98),
+        Math.max(0.08, Math.min(0.88, profile.luminance + (profile.luminance < 0.3 ? 0.08 : -0.06))),
       );
-
-      // When engraved, pull cloud anchors inward so colors envelop the haiku text
-      const engraveX = 0.5 + (seed.anchorX - 0.5) * 0.48;
-      const engraveY = 0.5 + (seed.anchorY - 0.5) * 0.52;
 
       if (existing) {
         existing.releasing = false;
-        existing.anchorX = seed.anchorX;
-        existing.anchorY = seed.anchorY;
-        existing.engraveX = engraveX;
-        existing.engraveY = engraveY;
+        existing.targetAngle = targetAngle;
+        existing.radialJitter = radialJitter;
         existing.radius = seed.radius;
         existing.color1 = c1;
         existing.color2 = c2;
@@ -490,17 +514,21 @@ export class NebulaRenderer {
         existing.bloom = profile.bloom;
         existing.swirlVelocity = profile.swirlVelocity;
         existing.targetStrength = profile.weight;
-        if (immediate) existing.currentStrength = profile.weight;
+        if (immediate) {
+          existing.currentAngle = targetAngle;
+          existing.currentStrength = profile.weight;
+        }
       } else {
         const phase = ((profile.seed % 1000) / 1000) * Math.PI * 2;
-        const startX = this.currentSafeZone > 0.5 ? seed.anchorX : engraveX;
-        const startY = this.currentSafeZone > 0.5 ? seed.anchorY : engraveY;
+        const r = ringR + radialJitter;
+        const startX = 0.5 + (Math.cos(targetAngle) * r) / Math.max(0.4, aspect);
+        const startY = 0.5 + Math.sin(targetAngle) * r;
+
         this.nodes.push({
           id: seed.id,
-          anchorX: seed.anchorX,
-          anchorY: seed.anchorY,
-          engraveX,
-          engraveY,
+          targetAngle,
+          currentAngle: targetAngle,
+          radialJitter,
           currentX: startX,
           currentY: startY,
           radius: seed.radius,
@@ -517,9 +545,7 @@ export class NebulaRenderer {
       }
     }
 
-    // Keep most significant / recent MAX_CLOUDS active nodes
     if (this.nodes.length > MAX_CLOUDS) {
-      // Drop oldest releasing nodes first
       this.nodes.sort((a, b) => {
         if (a.releasing !== b.releasing) return a.releasing ? -1 : 1;
         return 0;
@@ -530,7 +556,7 @@ export class NebulaRenderer {
     }
   }
 
-  public triggerDissolve(durationSec = 1.7): void {
+  public triggerDissolve(durationSec = 1.65): void {
     this.dissolving = true;
     this.dissolveProgress = 0.0;
     this.dissolveDuration = durationSec;
@@ -540,14 +566,11 @@ export class NebulaRenderer {
     this.nodes = [];
     this.dissolving = false;
     this.dissolveProgress = 0.0;
-    this.targetSafeZone = 1.0;
-    this.currentSafeZone = 1.0;
+    this.targetCommitted = 0.0;
+    this.currentCommitted = 0.0;
     this.lumGrid.fill(1.0);
   }
 
-  /**
-   * Samples perceptual relative luminance [0..1] at normalized viewport coordinates (nx, ny in 0..1, top-left origin).
-   */
   public sampleLuminanceAt(nx: number, ny: number): number {
     const clampedX = Math.max(0, Math.min(1, nx));
     const clampedY = Math.max(0, Math.min(1, ny));
@@ -610,20 +633,19 @@ export class NebulaRenderer {
     const elapsed = (now - this.startTime) / 1000;
     this.frameCounter += 1;
 
-    // Smoothly ease center safe-zone mask (1.0 in Drafting -> 0.0 in Engraved)
-    const safeRate = this.targetSafeZone < this.currentSafeZone ? 2.4 : 3.6;
-    this.currentSafeZone +=
-      (this.targetSafeZone - this.currentSafeZone) * (1 - Math.exp(-safeRate * dt));
+    this.currentCommitted +=
+      (this.targetCommitted - this.currentCommitted) * (1 - Math.exp(-2.6 * dt));
 
-    // Advance global dissolve if active
     if (this.dissolving) {
       this.dissolveProgress = Math.min(1.0, this.dissolveProgress + dt / this.dissolveDuration);
     }
 
-    // Advect cloud nodes along gentle organic Lissajous / curl orbits
+    const aspect = this.canvas.width / Math.max(1, this.canvas.height);
+    const ringR = this.getEffectiveRingRadius();
+
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i];
-      const rate = node.releasing ? 2.8 : 2.3;
+      const rate = node.releasing ? 3.0 : 2.6;
       node.currentStrength +=
         (node.targetStrength - node.currentStrength) * (1 - Math.exp(-rate * dt));
 
@@ -632,36 +654,27 @@ export class NebulaRenderer {
         continue;
       }
 
-      const targetBaseX =
-        node.engraveX + (node.anchorX - node.engraveX) * this.currentSafeZone;
-      const targetBaseY =
-        node.engraveY + (node.anchorY - node.engraveY) * this.currentSafeZone;
+      // Smoothly glide along the circle when new words or Commit adjust spacing
+      node.currentAngle +=
+        (node.targetAngle - node.currentAngle) * (1 - Math.exp(-3.4 * dt));
 
-      const orbitAmp = 0.048 + 0.032 * (1 - this.currentSafeZone);
-      const spd = 0.24 * node.swirlVelocity;
-      const driftX =
-        Math.cos(elapsed * spd + node.phase) * orbitAmp +
-        Math.sin(elapsed * spd * 1.6 + node.phase * 1.3) * (orbitAmp * 0.45);
-      const driftY =
-        Math.sin(elapsed * spd * 0.88 + node.phase * 0.9) * orbitAmp +
-        Math.cos(elapsed * spd * 1.4 + node.phase * 1.7) * (orbitAmp * 0.42);
+      // Continuous organic breathing & gentle tangential sway tightly confined to the circle line
+      const spd = 0.34 * node.swirlVelocity;
+      const swayAngle = Math.sin(elapsed * spd + node.phase) * 0.038;
+      const breatheR = Math.cos(elapsed * spd * 1.15 + node.phase * 1.3) * 0.012;
+      const dissolveExpand = this.dissolveProgress * this.dissolveProgress * 0.22;
 
-      // Outward expansion during dissolve
-      const dissolvePush = this.dissolveProgress * this.dissolveProgress * 0.24;
-      const dirX = targetBaseX - 0.5;
-      const dirY = targetBaseY - 0.5;
+      const liveAngle = node.currentAngle + swayAngle;
+      const liveR = ringR + node.radialJitter + breatheR + dissolveExpand;
 
-      const goalX = targetBaseX + driftX + dirX * dissolvePush;
-      const goalY = targetBaseY + driftY + dirY * dissolvePush;
-
-      node.currentX += (goalX - node.currentX) * (1 - Math.exp(-2.8 * dt));
-      node.currentY += (goalY - node.currentY) * (1 - Math.exp(-2.8 * dt));
+      node.currentX = 0.5 + (Math.cos(liveAngle) * liveR) / Math.max(0.4, aspect);
+      node.currentY = 0.5 + Math.sin(liveAngle) * liveR;
     }
 
     if (this.gl && this.program) {
-      this.renderWebGL(elapsed);
+      this.renderWebGL(elapsed, ringR);
     } else if (this.ctx2d) {
-      this.renderCanvas2DFallback(elapsed);
+      this.renderCanvas2DFallback(elapsed, ringR);
     }
 
     if (this.onFrameCallback) {
@@ -669,7 +682,7 @@ export class NebulaRenderer {
     }
   }
 
-  private renderWebGL(elapsed: number): void {
+  private renderWebGL(elapsed: number, ringR: number): void {
     const gl = this.gl!;
     const count = Math.min(MAX_CLOUDS, this.nodes.length);
 
@@ -678,7 +691,7 @@ export class NebulaRenderer {
       const o = i * 4;
       this.posRadData[o] = n.currentX;
       this.posRadData[o + 1] = n.currentY;
-      this.posRadData[o + 2] = n.radius * (1.0 + (1.0 - this.currentSafeZone) * 0.22);
+      this.posRadData[o + 2] = n.radius;
       this.posRadData[o + 3] = n.currentStrength;
 
       this.col1Data[o] = n.color1[0];
@@ -696,7 +709,8 @@ export class NebulaRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
 
     gl.uniform1f(this.uniforms.uTime, elapsed);
-    gl.uniform1f(this.uniforms.uSafeZone, this.currentSafeZone);
+    gl.uniform1f(this.uniforms.uRingRadius, ringR);
+    gl.uniform1f(this.uniforms.uCommitted, this.currentCommitted);
     gl.uniform1f(this.uniforms.uDissolve, this.dissolveProgress);
     gl.uniform1i(this.uniforms.uCloudCount, count);
 
@@ -712,21 +726,19 @@ export class NebulaRenderer {
     gl.uniform2f(this.uniforms.uResolution, this.canvas.width, this.canvas.height);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-    // 2. Downsampled 80x48 luminance pass every 2nd frame (~30Hz) when clouds exist
+    // 2. Downsampled 80x48 luminance readback every 2nd frame (~30Hz)
     if (this.lumFbo && (this.frameCounter % 2 === 0 || count === 0)) {
       if (count === 0) {
         this.lumGrid.fill(1.0);
       } else {
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.lumFbo);
         gl.viewport(0, 0, LUM_W, LUM_H);
-        // Preserve screen aspect ratio so safe-zone & cloud geometry match 1:1
         const aspect = this.canvas.width / Math.max(1, this.canvas.height);
         gl.uniform2f(this.uniforms.uResolution, LUM_H * aspect, LUM_H);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         gl.readPixels(0, 0, LUM_W, LUM_H, gl.RGBA, gl.UNSIGNED_BYTE, this.lumPixels);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
-        // Convert bottom-left WebGL readback to top-left relative luminance grid
         for (let row = 0; row < LUM_H; row++) {
           const glRow = LUM_H - 1 - row;
           const dstOffset = row * LUM_W;
@@ -743,7 +755,7 @@ export class NebulaRenderer {
     }
   }
 
-  private renderCanvas2DFallback(elapsed: number): void {
+  private renderCanvas2DFallback(elapsed: number, ringR: number): void {
     const ctx = this.ctx2d!;
     const w = this.canvas.width;
     const h = this.canvas.height;
@@ -757,14 +769,13 @@ export class NebulaRenderer {
       return;
     }
 
-    const minDim = Math.min(w, h);
     for (const n of this.nodes) {
-      const alpha = Math.min(0.88, n.currentStrength * 0.65 * (1 - this.dissolveProgress));
+      const alpha = Math.min(0.85, n.currentStrength * 0.65 * (1 - this.dissolveProgress));
       if (alpha <= 0.01) continue;
 
       const cx = n.currentX * w;
       const cy = n.currentY * h;
-      const rad = n.radius * minDim * (1.25 + (1 - this.currentSafeZone) * 0.25);
+      const rad = n.radius * h * 1.35;
 
       const r1 = Math.round(n.color1[0] * 255);
       const g1 = Math.round(n.color1[1] * 255);
@@ -773,40 +784,35 @@ export class NebulaRenderer {
       const g2 = Math.round(n.color2[1] * 255);
       const b2 = Math.round(n.color2[2] * 255);
 
-      const wobbleX = Math.cos(elapsed * 0.7 + n.phase) * rad * 0.14;
-      const wobbleY = Math.sin(elapsed * 0.6 + n.phase) * rad * 0.14;
+      const wobbleX = Math.cos(elapsed * 0.7 + n.phase) * rad * 0.12;
+      const wobbleY = Math.sin(elapsed * 0.6 + n.phase) * rad * 0.12;
 
       const grad = ctx.createRadialGradient(
         cx + wobbleX,
         cy + wobbleY,
-        rad * 0.04,
+        rad * 0.05,
         cx,
         cy,
         rad,
       );
       grad.addColorStop(0, `rgba(${r1}, ${g1}, ${b1}, ${alpha})`);
-      grad.addColorStop(0.52, `rgba(${r2}, ${g2}, ${b2}, ${alpha * 0.55})`);
+      grad.addColorStop(0.55, `rgba(${r2}, ${g2}, ${b2}, ${alpha * 0.45})`);
       grad.addColorStop(1, `rgba(${r2}, ${g2}, ${b2}, 0)`);
 
-      ctx.globalCompositeOperation = n.luminance > 0.68 ? 'source-over' : 'source-over';
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(cx, cy, rad, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Center safe-zone white radial mask during drafting
-    if (this.currentSafeZone > 0.01) {
-      const rx = w * 0.36;
-      const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, rx * 0.25, w * 0.5, h * 0.5, rx);
-      grad.addColorStop(0, `rgba(255, 255, 255, ${0.97 * this.currentSafeZone})`);
-      grad.addColorStop(0.65, `rgba(255, 255, 255, ${0.78 * this.currentSafeZone})`);
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
-    }
+    // Keep inner sanctuary crisp white
+    const innerR = ringR * h * 0.74;
+    const innerGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, innerR * 0.5, w * 0.5, h * 0.5, innerR);
+    innerGrad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+    innerGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = innerGrad;
+    ctx.fillRect(0, 0, w, h);
 
-    // Sample downsampled luminance grid
     if (this.fallbackCtx && this.fallbackOffscreen && this.frameCounter % 2 === 0) {
       this.fallbackCtx.drawImage(this.canvas, 0, 0, LUM_W, LUM_H);
       const img = this.fallbackCtx.getImageData(0, 0, LUM_W, LUM_H).data;
