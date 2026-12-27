@@ -23,7 +23,7 @@ import { countLineSyllables } from './syllables';
 export const HEPTA_START_ANGLE = -Math.PI / 3; // 1 o'clock
 export const HEPTA_END_ANGLE = (4 * Math.PI) / 3; // 11 o'clock
 export const HEPTA_SWEEP_ANGLE = HEPTA_END_ANGLE - HEPTA_START_ANGLE; // 300 deg clockwise
-export const HEPTA_RING_RADIUS = 0.345; // Normalized height units (diameter ~69% of viewport height)
+export const HEPTA_RING_RADIUS = 0.326; // Spacious inner sanctuary for poem + generous outer room for branches
 
 export function hashString(input: string): number {
   return hashLexiconString(input);
@@ -217,6 +217,10 @@ export function extractHaikuVisualState(
       : Math.max(15.5, totalSyllables - firstMid);
 
   const familyCounts = new Map<ConceptualFamilyId, number>();
+  const familyRootInfo = new Map<
+    ConceptualFamilyId,
+    { angle: number; profile: WordVisualProfile; seed: number; lineIndex: number }
+  >();
 
   let cumSyllables = 0;
   for (let idx = 0; idx < extracted.length; idx++) {
@@ -233,15 +237,27 @@ export function extractHaikuVisualState(
     const h = hashString(`${item.profile.lemma}:${item.lineIndex}:${item.tokenIndex}:${masterSeed}`);
 
     // Subtle organic displacement off the mathematical line so it feels fluid, never mechanical
-    const radialJitter = (seededUnit(h, 2) - 0.5) * 0.026;
+    const radialJitter = (seededUnit(h, 2) - 0.5) * 0.022;
 
-    const prevCount = familyCounts.get(item.profile.familyId) ?? 0;
-    const familyOccurrence = prevCount + 1;
-    familyCounts.set(item.profile.familyId, familyOccurrence);
+    const isSemanticWord = item.profile.category !== 'function';
+    let familyOccurrence = 1;
+    if (isSemanticWord) {
+      const prevCount = familyCounts.get(item.profile.familyId) ?? 0;
+      familyOccurrence = prevCount + 1;
+      familyCounts.set(item.profile.familyId, familyOccurrence);
+      if (!familyRootInfo.has(item.profile.familyId)) {
+        familyRootInfo.set(item.profile.familyId, {
+          angle,
+          profile: item.profile,
+          seed: h,
+          lineIndex: item.lineIndex,
+        });
+      }
+    }
 
     // Compact splash radius hugging the invisible circular ring
     const baseRadius =
-      (0.068 + seededUnit(h, 3) * 0.024) * Math.sqrt(Math.max(0.45, item.profile.weight));
+      (0.062 + seededUnit(h, 3) * 0.022) * Math.sqrt(Math.max(0.45, item.profile.weight));
 
     const anchorX = 0.5 + Math.cos(angle) * (HEPTA_RING_RADIUS + radialJitter);
     const anchorY = 0.5 + Math.sin(angle) * (HEPTA_RING_RADIUS + radialJitter);
@@ -255,11 +271,98 @@ export function extractHaikuVisualState(
       angle,
       arcProgress: u,
       radialJitter,
+      branchTier: 0,
+      branchRadialOffset: 0,
       familyOccurrence,
       anchorX,
       anchorY,
       radius: baseRadius,
     });
+  }
+
+  // OUTWARD CATEGORY SUB-BRANCHING:
+  // When 2+ words share a conceptual family, that family's branch expands outward like a tree
+  // in harmonious shades of the same family (2 words -> 2-tier forked branch; 3+ words -> 3-tier crown).
+  const clampBranchAngle = (ang: number) =>
+    Math.max(HEPTA_START_ANGLE + 0.04, Math.min(HEPTA_END_ANGLE - 0.04, ang));
+
+  for (const [familyId, count] of familyCounts.entries()) {
+    if (count < 2) continue;
+    const root = familyRootInfo.get(familyId);
+    if (!root) continue;
+
+    const bSeed = hashString(`branch:${familyId}:${masterSeed}`);
+    const trunkBend = (seededUnit(bSeed, 1) - 0.5) * 0.05;
+    const rootAng = clampBranchAngle(root.angle);
+
+    // Helper to create a harmonic same-family pigment variant for each outward branch tier
+    const makeBranchProfile = (tier: number, forkIdx: number): WordVisualProfile => {
+      const salt = tier * 17 + forkIdx * 7;
+      const hueShift = (seededUnit(bSeed, 10 + salt) - 0.5) * 16;
+      const lumShift =
+        root.profile.luminance < 0.25
+          ? tier * 0.045
+          : (forkIdx % 2 === 0 ? 0.03 : -0.04) * tier;
+
+      return {
+        ...root.profile,
+        token: `${familyId}-branch-${tier}-${forkIdx}`,
+        lemma: `${familyId}-b${tier}-${forkIdx}`,
+        hue: (root.profile.hue + hueShift + 360) % 360,
+        secondaryHue: (root.profile.secondaryHue - hueShift * 0.8 + 360) % 360,
+        saturation: Math.min(0.92, root.profile.saturation * (1.02 - tier * 0.03)),
+        luminance: Math.max(0.11, Math.min(0.76, root.profile.luminance + lumShift)),
+        bloom: Math.min(0.95, root.profile.bloom * (1.0 + tier * 0.08)),
+        swirlVelocity: root.profile.swirlVelocity * (1.05 + tier * 0.12),
+        weight: Math.max(0.68, 1.02 - tier * 0.11),
+        seed: hashString(`${familyId}:${tier}:${forkIdx}:${masterSeed}`),
+      };
+    };
+
+    const pushBranchNode = (
+      tier: number,
+      forkIdx: number,
+      angleOffset: number,
+      radialOffset: number,
+      radius: number,
+    ) => {
+      const ang = clampBranchAngle(rootAng + angleOffset);
+      const prof = makeBranchProfile(tier, forkIdx);
+      const totalR = HEPTA_RING_RADIUS + radialOffset;
+      seeds.push({
+        id: `branch-${familyId}-t${tier}-f${forkIdx}`,
+        lineIndex: root.lineIndex,
+        tokenIndex: 100 + tier * 10 + forkIdx,
+        profile: prof,
+        angle: ang,
+        arcProgress: (ang - HEPTA_START_ANGLE) / HEPTA_SWEEP_ANGLE,
+        radialJitter: 0,
+        branchTier: tier,
+        branchRadialOffset: radialOffset,
+        familyOccurrence: count,
+        anchorX: 0.5 + Math.cos(ang) * totalR,
+        anchorY: 0.5 + Math.sin(ang) * totalR,
+        radius,
+      });
+    };
+
+    // Tier 1: Outward trunk growing directly off the circle
+    pushBranchNode(1, 0, trunkBend, 0.064, 0.052);
+
+    // Tier 2 (2+ words): Forked outward expansion (expands twice outward!)
+    const spread2 = 0.095 + seededUnit(bSeed, 2) * 0.035;
+    pushBranchNode(2, 0, trunkBend - spread2, 0.118, 0.043);
+    pushBranchNode(2, 1, trunkBend + spread2 * 1.06, 0.124, 0.041);
+
+    // Tier 3 (3+ words): Deeper outer canopy sub-forks
+    if (count >= 3) {
+      const spread3 = 0.165 + seededUnit(bSeed, 3) * 0.04;
+      pushBranchNode(3, 0, trunkBend - spread3, 0.168, 0.035);
+      pushBranchNode(3, 1, trunkBend + (seededUnit(bSeed, 4) - 0.5) * 0.05, 0.176, 0.037);
+      if (count >= 4) {
+        pushBranchNode(3, 2, trunkBend + spread3, 0.172, 0.034);
+      }
+    }
   }
 
   return { profiles, seeds };

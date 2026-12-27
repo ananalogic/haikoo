@@ -707,7 +707,7 @@ export const App: React.FC = () => {
                 {lines.map((line, lineIdx) => (
                   <p
                     key={lineIdx}
-                    className="font-poetic text-[24px] sm:text-[30px] leading-snug tracking-[0.018em] min-h-[1.35em]"
+                    className="font-poetic text-[21px] sm:text-[25px] leading-snug tracking-[0.015em] min-h-[1.35em]"
                   >
                     {Array.from(line).map((ch, charIdx) => {
                       const key = `g-${lineIdx}-${charIdx}`;

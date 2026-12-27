@@ -1,7 +1,7 @@
 import type { NebulaCloudSeed } from '../types';
 import { HEPTA_RING_RADIUS } from './semantics';
 
-const MAX_CLOUDS = 24;
+const MAX_CLOUDS = 40;
 const LUM_W = 80;
 const LUM_H = 48;
 
@@ -10,6 +10,9 @@ interface ActiveCloudNode {
   targetAngle: number;
   currentAngle: number;
   radialJitter: number;
+  branchTier: number;
+  targetBranchOffset: number;
+  currentBranchOffset: number;
   currentX: number;
   currentY: number;
   radius: number;
@@ -165,14 +168,18 @@ void main() {
   float ringEnvelope = 1.0 - smoothstep(bandWidth * 0.36, bandWidth, ringDist);
 
   // Generous inner sanctuary protection so the centered poem always has crisp white breathing room
-  float innerSanctuary = smoothstep(uRingRadius * 0.62, uRingRadius * 0.84, pixelRadius + radialWisp * 0.65);
+  float innerSanctuary = smoothstep(uRingRadius * 0.68, uRingRadius * 0.88, pixelRadius + radialWisp * 0.65);
 
   // Preserve the open top gap at 12 o'clock (between 11 o'clock and 1 o'clock)
   // atan(x, -y) == 0.0 directly at 12 o'clock (top)
   float angleFromTop = abs(atan(aspectVec.x, -aspectVec.y));
   float topOpeningMask = smoothstep(0.24, 0.52, angleFromTop + (baseWisps - 0.5) * 0.14);
 
-  float spatialFieldMask = ringEnvelope * innerSanctuary * topOpeningMask;
+  // Soft outer viewport fade so deep 3-tier branches breathe naturally without harsh edge clipping
+  float outerBranchMask = 1.0 - smoothstep(0.45, 0.54, pixelRadius + radialWisp * 0.5);
+
+  float ringFieldMask = ringEnvelope * innerSanctuary * topOpeningMask;
+  float branchFieldMask = innerSanctuary * topOpeningMask * outerBranchMask;
 
   vec3 pigmentWeightedColor = vec3(0.0);
   float pigmentDensity = 0.0;
@@ -190,40 +197,43 @@ void main() {
     vec4 c1 = uCloudCol1[i];
     vec4 c2 = uCloudCol2[i];
     float bloom = c1.w;
-    float swirl = c2.w;
+    float isBranch = step(c2.w, 0.0); // negative w => outward category tree branch node
+    float swirl = abs(c2.w);
 
     vec2 delta = uv - pr.xy;
     delta.x *= aspect;
 
-    // Express local offset in (radial, tangential) coordinates relative to this splash's position on the circle
+    // Express local offset in (radial, tangential) coordinates relative to this node's angle
     vec2 nodeVec = vec2((pr.x - 0.5) * aspect, pr.y - 0.5);
     float nodeLen = max(0.001, length(nodeVec));
     vec2 radDir = nodeVec / nodeLen;
     vec2 tanDir = vec2(-radDir.y, radDir.x);
 
-    // Local fluid swirl warp confined tightly around the splash node
+    // Local fluid swirl warp confined tightly around the splash or outward branch limb
     float dist = length(delta);
     float swirlAngle = swirl * (0.48 * sin(t * 0.42 + float(i) * 1.7) + 0.55 * (q.x - 0.5)) * exp(-dist * 5.2);
     float cs = cos(swirlAngle);
     float sn = sin(swirlAngle);
     vec2 warpedDelta = mat2(cs, -sn, sn, cs) * delta;
-    warpedDelta += (r - 0.5) * (0.068 + 0.10 * uDissolve);
+    warpedDelta += (r - 0.5) * (mix(0.064, 0.056, isBranch) + 0.10 * uDissolve);
 
-    // Slightly elongated tangentially along the invisible circle so sequential words flow into a cohesive ring
+    // Ring splashes stretch tangentially along the circle;
+    // Outward category branches stretch radially outward like slender living tree plumes!
     float localRad = dot(warpedDelta, radDir);
     float localTan = dot(warpedDelta, tanDir);
     float rad = pr.z * (1.0 + uCommitted * 0.08 + uDissolve * 0.95);
-    float sigmaR = rad * 0.86;
-    float sigmaT = rad * 1.48;
+    float sigmaR = rad * mix(0.84, 1.78, isBranch);
+    float sigmaT = rad * mix(1.48, 0.58, isBranch);
 
-    float ellipDist2 = (localRad * localRad) / max(0.0005, sigmaR * sigmaR)
-                     + (localTan * localTan) / max(0.0005, sigmaT * sigmaT);
+    float ellipDist2 = (localRad * localRad) / max(0.0004, sigmaR * sigmaR)
+                     + (localTan * localTan) / max(0.0004, sigmaT * sigmaT);
     float gauss = exp(-ellipDist2 * 0.62);
 
-    // Modulate splash with living billowing FBM liquid marbling
-    float localNoise = fbm(warpedDelta * 5.6 + vec2(float(i) * 3.1, t * 0.11 * swirl) + q);
-    float cloudShape = gauss * mix(0.28, 1.45, smoothstep(0.16, 0.84, localNoise));
-    float density = cloudShape * strength * spatialFieldMask * (1.0 - uDissolve);
+    // Modulate with living billowing FBM liquid marbling
+    float localNoise = fbm(warpedDelta * mix(5.6, 6.8, isBranch) + vec2(float(i) * 3.1, t * 0.11 * swirl) + q);
+    float cloudShape = gauss * mix(0.26, 1.48, smoothstep(0.16, 0.84, localNoise));
+    float nodeMask = mix(ringFieldMask, branchFieldMask, isBranch);
+    float density = cloudShape * strength * nodeMask * (1.0 - uDissolve);
 
     if (density <= 0.0001) continue;
 
@@ -274,7 +284,7 @@ void main() {
 
   float darkBoost = smoothstep(0.0, 0.75, nocturnalDensity);
   float glowReceptivity = mix(0.32, 1.05, clamp(totalDensity * 0.55 + darkBoost * 0.65, 0.0, 1.0));
-  vec3 bloomContribution = emissiveGlow * glowReceptivity * spatialFieldMask * (1.0 - uDissolve);
+  vec3 bloomContribution = emissiveGlow * glowReceptivity * branchFieldMask * (1.0 - uDissolve);
   composed = 1.0 - (1.0 - composed) * exp(-bloomContribution * 1.25);
 
   gl_FragColor = vec4(clamp(composed, 0.0, 1.0), 1.0);
@@ -485,12 +495,13 @@ export class NebulaRenderer {
       const existing = existingMap.get(seed.id);
       const { profile } = seed;
 
-      // Support legacy archived poems that might not have `angle` stored
       const targetAngle =
         typeof seed.angle === 'number'
           ? seed.angle
           : -Math.PI / 3 + (seeds.length > 1 ? (idx / (seeds.length - 1)) * ((5 * Math.PI) / 3) : 0);
       const radialJitter = typeof seed.radialJitter === 'number' ? seed.radialJitter : 0;
+      const branchTier = seed.branchTier ?? 0;
+      const targetBranchOffset = seed.branchRadialOffset ?? 0;
 
       const c1 = hslToRgb(
         profile.hue,
@@ -507,6 +518,8 @@ export class NebulaRenderer {
         existing.releasing = false;
         existing.targetAngle = targetAngle;
         existing.radialJitter = radialJitter;
+        existing.branchTier = branchTier;
+        existing.targetBranchOffset = targetBranchOffset;
         existing.radius = seed.radius;
         existing.color1 = c1;
         existing.color2 = c2;
@@ -516,11 +529,14 @@ export class NebulaRenderer {
         existing.targetStrength = profile.weight;
         if (immediate) {
           existing.currentAngle = targetAngle;
+          existing.currentBranchOffset = targetBranchOffset;
           existing.currentStrength = profile.weight;
         }
       } else {
         const phase = ((profile.seed % 1000) / 1000) * Math.PI * 2;
-        const r = ringR + radialJitter;
+        // New branch nodes sprout outward smoothly from the circle ring!
+        const initialBranchOffset = immediate ? targetBranchOffset : 0;
+        const r = ringR + radialJitter + initialBranchOffset;
         const startX = 0.5 + (Math.cos(targetAngle) * r) / Math.max(0.4, aspect);
         const startY = 0.5 + Math.sin(targetAngle) * r;
 
@@ -529,6 +545,9 @@ export class NebulaRenderer {
           targetAngle,
           currentAngle: targetAngle,
           radialJitter,
+          branchTier,
+          targetBranchOffset,
+          currentBranchOffset: initialBranchOffset,
           currentX: startX,
           currentY: startY,
           radius: seed.radius,
@@ -654,18 +673,21 @@ export class NebulaRenderer {
         continue;
       }
 
-      // Smoothly glide along the circle when new words or Commit adjust spacing
+      // Smoothly glide along the circle and grow outward along category branches
       node.currentAngle +=
         (node.targetAngle - node.currentAngle) * (1 - Math.exp(-3.4 * dt));
+      node.currentBranchOffset +=
+        (node.targetBranchOffset - node.currentBranchOffset) * (1 - Math.exp(-2.4 * dt));
 
-      // Continuous organic breathing & gentle tangential sway tightly confined to the circle line
+      // Continuous organic breathing & gentle sway (branches sway slightly more at outer tips like living fronds)
       const spd = 0.34 * node.swirlVelocity;
-      const swayAngle = Math.sin(elapsed * spd + node.phase) * 0.038;
-      const breatheR = Math.cos(elapsed * spd * 1.15 + node.phase * 1.3) * 0.012;
+      const swayAmp = node.branchTier > 0 ? 0.028 + node.branchTier * 0.012 : 0.036;
+      const swayAngle = Math.sin(elapsed * spd + node.phase) * swayAmp;
+      const breatheR = Math.cos(elapsed * spd * 1.15 + node.phase * 1.3) * 0.011;
       const dissolveExpand = this.dissolveProgress * this.dissolveProgress * 0.22;
 
       const liveAngle = node.currentAngle + swayAngle;
-      const liveR = ringR + node.radialJitter + breatheR + dissolveExpand;
+      const liveR = ringR + node.radialJitter + node.currentBranchOffset + breatheR + dissolveExpand;
 
       node.currentX = 0.5 + (Math.cos(liveAngle) * liveR) / Math.max(0.4, aspect);
       node.currentY = 0.5 + Math.sin(liveAngle) * liveR;
@@ -702,7 +724,8 @@ export class NebulaRenderer {
       this.col2Data[o] = n.color2[0];
       this.col2Data[o + 1] = n.color2[1];
       this.col2Data[o + 2] = n.color2[2];
-      this.col2Data[o + 3] = n.swirlVelocity;
+      // Negative swirlVelocity signals an outward category branch node to the fragment shader
+      this.col2Data[o + 3] = n.branchTier > 0 ? -Math.abs(n.swirlVelocity) : Math.abs(n.swirlVelocity);
     }
 
     gl.useProgram(this.program);

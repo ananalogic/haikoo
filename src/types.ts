@@ -44,6 +44,10 @@ export interface NebulaCloudSeed {
   arcProgress: number;
   /** Subtle organic radial offset from the invisible circle line */
   radialJitter: number;
+  /** Outward branch tier: 0 = main circle ring, 1 = trunk, 2 = first fork, 3 = outer crown */
+  branchTier?: number;
+  /** Radial expansion distance beyond the main circle radius (0 for ring nodes) */
+  branchRadialOffset?: number;
   /** Count of how many times this conceptual family has appeared in this poem (1, 2, 3...) */
   familyOccurrence: number;
   /** Fallback normalized viewport coords (used for legacy archive compatibility) */
