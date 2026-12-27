@@ -1,30 +1,86 @@
 import type { NebulaCloudSeed } from '../types';
-import { HEPTA_RING_RADIUS } from './semantics';
+import {
+  HEPTA_END_ANGLE,
+  HEPTA_RING_RADIUS,
+  HEPTA_START_ANGLE,
+} from './semantics';
 
-const MAX_CLOUDS = 40;
 const LUM_W = 80;
 const LUM_H = 48;
 
-interface ActiveCloudNode {
+interface RingWordNode {
   id: string;
   targetAngle: number;
   currentAngle: number;
   radialJitter: number;
-  branchTier: number;
-  targetBranchOffset: number;
-  currentBranchOffset: number;
-  currentX: number;
-  currentY: number;
-  radius: number;
+  familyId: string;
+  familyOccurrence: number;
   color1: [number, number, number];
   color2: [number, number, number];
-  luminance: number;
-  bloom: number;
   swirlVelocity: number;
   targetStrength: number;
   currentStrength: number;
+  weight: number;
+  seed: number;
   phase: number;
   releasing: boolean;
+}
+
+interface TendrilDef {
+  angleOffset: number;
+  lengthFactor: number;
+  baseWidth: number;
+  curve1: number;
+  curve2: number;
+  forkAt: number; // 0 = no fork, 0.35..0.68 = fork position
+  forkSign: number;
+  forkAngle: number;
+  forkLenRatio: number;
+  bulbTip: number;
+  inward: boolean;
+  phase: number;
+  useSecondary: boolean;
+}
+
+interface SplatterDef {
+  angleOffset: number;
+  distFactor: number;
+  radius: number;
+  phase: number;
+  useSecondary: boolean;
+}
+
+interface BranchCluster {
+  familyId: string;
+  targetAngle: number;
+  currentAngle: number;
+  targetCount: number;
+  currentGrowth: number; // smoothly animates 0 -> 1 (2 words) -> 1.55 (3+ words)
+  color1: [number, number, number];
+  color2: [number, number, number];
+  swirlVelocity: number;
+  seed: number;
+  tendrils: TendrilDef[];
+  splatters: SplatterDef[];
+  releasing: boolean;
+}
+
+interface BranchHighlightPulse {
+  angle: number;
+  radialOffset: number;
+  age: number;
+  duration: number;
+  color: [number, number, number];
+}
+
+function seededRand(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 function hslToRgb(hDeg: number, s: number, l: number): [number, number, number] {
@@ -57,395 +113,177 @@ function hslToRgb(hDeg: number, s: number, l: number): [number, number, number] 
   }
 
   return [
-    Math.max(0, Math.min(1, r + m)),
-    Math.max(0, Math.min(1, g + m)),
-    Math.max(0, Math.min(1, b + m)),
+    Math.round(Math.max(0, Math.min(1, r + m)) * 255),
+    Math.round(Math.max(0, Math.min(1, g + m)) * 255),
+    Math.round(Math.max(0, Math.min(1, b + m)) * 255),
   ];
+}
+
+function lerpRgb(
+  a: [number, number, number],
+  b: [number, number, number],
+  t: number,
+): [number, number, number] {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * k),
+    Math.round(a[1] + (b[1] - a[1]) * k),
+    Math.round(a[2] + (b[2] - a[2]) * k),
+  ];
+}
+
+function rgbStr(c: [number, number, number], alpha = 1): string {
+  return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
 }
 
 function srgbChannelToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-const VERTEX_SHADER_SRC = `
-attribute vec2 aPosition;
-varying vec2 vUv;
-void main() {
-  vUv = aPosition * 0.5 + 0.5;
-  gl_Position = vec4(aPosition, 0.0, 1.0);
-}
-`;
+/**
+ * Generates deterministic, organic Arrival-style sinuous ink tendrils & pinpoint splatters
+ * for a category branch knot.
+ */
+function generateBranchGeometry(seed: number): {
+  tendrils: TendrilDef[];
+  splatters: SplatterDef[];
+} {
+  const rng = seededRand(seed);
+  const tendrils: TendrilDef[] = [];
+  const splatters: SplatterDef[] = [];
 
-const FRAGMENT_SHADER_SRC = `
-precision highp float;
+  // Up to 9 whip-like tendrils (first 4 active at count=2, up to 8-9 active at count>=3)
+  for (let i = 0; i < 9; i++) {
+    const isPrimary = i < 4;
+    const isSmallInwardHook = i === 3 || i === 7;
+    const spread = isPrimary
+      ? (i - 1.5) * 0.24 + (rng() - 0.5) * 0.14
+      : (rng() - 0.5) * 0.85;
 
-varying vec2 vUv;
-
-uniform vec2 uResolution;
-uniform float uTime;
-uniform float uRingRadius;
-uniform float uCommitted;
-uniform float uDissolve;
-uniform int uCloudCount;
-
-uniform vec4 uCloudPosRad[${MAX_CLOUDS}];   // xy = pos (0..1), z = radius, w = strength
-uniform vec4 uCloudCol1[${MAX_CLOUDS}];     // rgb = primary sRGB, w = bloom
-uniform vec4 uCloudCol2[${MAX_CLOUDS}];     // rgb = secondary sRGB, w = swirlVelocity
-
-// 2D Simplex noise (Ashima / Gustavson)
-vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-vec3 permute(vec3 x) { return mod289(((x * 34.0) + 1.0) * x); }
-
-float snoise(vec2 v) {
-  const vec4 C = vec4(0.211324865405187, 0.366025403784439,
-                     -0.577350269189626, 0.024390243902439);
-  vec2 i  = floor(v + dot(v, C.yy));
-  vec2 x0 = v - i + dot(i, C.xx);
-  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-  vec4 x12 = x0.xyxy + C.xxzz;
-  x12.xy -= i1;
-  i = mod289(i);
-  vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0))
-                 + i.x + vec3(0.0, i1.x, 1.0));
-  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
-  m = m * m;
-  m = m * m;
-  vec3 x = 2.0 * fract(p * C.www) - 1.0;
-  vec3 h = abs(x) - 0.5;
-  vec3 ox = floor(x + 0.5);
-  vec3 a0 = x - ox;
-  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
-  vec3 g;
-  g.x  = a0.x  * x0.x  + h.x  * x0.y;
-  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
-  return 130.0 * dot(m, g);
-}
-
-float fbm(vec2 p) {
-  float value = 0.0;
-  float amp = 0.52;
-  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 4; i++) {
-    value += amp * (snoise(p) * 0.5 + 0.5);
-    p = rot * p * 2.04 + vec2(1.7, 9.2);
-    amp *= 0.5;
+    tendrils.push({
+      angleOffset: spread,
+      lengthFactor: isSmallInwardHook
+        ? 0.26 + rng() * 0.22
+        : isPrimary
+          ? 0.68 + rng() * 0.52
+          : 0.45 + rng() * 0.65,
+      baseWidth: isSmallInwardHook
+        ? 2.2 + rng() * 1.8
+        : isPrimary
+          ? 3.8 + rng() * 3.6
+          : 2.0 + rng() * 2.6,
+      curve1: (rng() - 0.5) * 1.15,
+      curve2: (rng() - 0.5) * 1.35,
+      forkAt: rng() > 0.35 ? 0.38 + rng() * 0.3 : 0,
+      forkSign: rng() > 0.5 ? 1 : -1,
+      forkAngle: 0.38 + rng() * 0.48,
+      forkLenRatio: 0.38 + rng() * 0.28,
+      bulbTip: rng() > 0.3 ? 1.35 + rng() * 1.45 : 0.4,
+      inward: isSmallInwardHook,
+      phase: rng() * Math.PI * 2,
+      useSecondary: i % 2 === 1,
+    });
   }
-  return value;
+
+  // Fine pinpoint ink splatter droplets sprayed outward around the knot
+  for (let i = 0; i < 24; i++) {
+    splatters.push({
+      angleOffset: (rng() - 0.5) * 0.95,
+      distFactor: 0.22 + Math.pow(rng(), 0.75) * 1.15,
+      radius: 0.75 + Math.pow(rng(), 1.8) * 2.6,
+      phase: rng() * Math.PI * 2,
+      useSecondary: i % 3 === 0,
+    });
+  }
+
+  return { tendrils, splatters };
 }
 
-void main() {
-  // Flip Y so UV (0,0) matches top-left screen coordinates
-  vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
-  float aspect = uResolution.x / max(1.0, uResolution.y);
+/**
+ * Draws a razor-crisp variable-width organic liquid-ink ribbon along a sequence of (x, y, width) points.
+ */
+function fillInkRibbon(
+  ctx: CanvasRenderingContext2D,
+  pts: Array<{ x: number; y: number; w: number }>,
+  fillStyle: string,
+): void {
+  if (pts.length < 2) return;
+  const n = pts.length;
+  const lx = new Float32Array(n);
+  const ly = new Float32Array(n);
+  const rx = new Float32Array(n);
+  const ry = new Float32Array(n);
 
-  vec2 centered = uv - 0.5;
-  vec2 aspectVec = vec2(centered.x * aspect, centered.y);
-  float pixelRadius = length(aspectVec);
-
-  // Domain-warped organic liquid nebula coordinates (continuous living motion)
-  float dissolveTurbulence = 1.0 + uDissolve * 1.9;
-  vec2 np = aspectVec * (3.1 * dissolveTurbulence);
-  float t = uTime;
-
-  vec2 q = vec2(
-    fbm(np + vec2(0.0, t * 0.065)),
-    fbm(np + vec2(5.2, -t * 0.058))
-  );
-
-  vec2 r = vec2(
-    fbm(np * 1.4 + 1.65 * q + vec2(1.7, t * 0.085)),
-    fbm(np * 1.4 + 1.65 * q + vec2(8.3, -t * 0.075))
-  );
-
-  float baseWisps = fbm(np * 1.15 + 1.55 * r);
-  float fineFilaments = smoothstep(0.26, 0.86, baseWisps + 0.24 * (r.x - 0.5));
-
-  // Soft organic ring-band confinement (NO drawn outline — purely keeps splashes hugging the invisible circle)
-  float radialWisp = (baseWisps - 0.5) * 0.072;
-  float ringDist = abs(pixelRadius - uRingRadius + radialWisp);
-  float bandWidth = mix(0.115, 0.132, uCommitted) + uDissolve * 0.14;
-  float ringEnvelope = 1.0 - smoothstep(bandWidth * 0.36, bandWidth, ringDist);
-
-  // Generous inner sanctuary protection so the centered poem always has crisp white breathing room
-  float innerSanctuary = smoothstep(uRingRadius * 0.68, uRingRadius * 0.88, pixelRadius + radialWisp * 0.65);
-
-  // Preserve the open top gap at 12 o'clock (between 11 o'clock and 1 o'clock)
-  // atan(x, -y) == 0.0 directly at 12 o'clock (top)
-  float angleFromTop = abs(atan(aspectVec.x, -aspectVec.y));
-  float topOpeningMask = smoothstep(0.24, 0.52, angleFromTop + (baseWisps - 0.5) * 0.14);
-
-  // Soft outer viewport fade so deep 3-tier branches breathe naturally without harsh edge clipping
-  float outerBranchMask = 1.0 - smoothstep(0.45, 0.54, pixelRadius + radialWisp * 0.5);
-
-  float ringFieldMask = ringEnvelope * innerSanctuary * topOpeningMask;
-  float branchFieldMask = innerSanctuary * topOpeningMask * outerBranchMask;
-
-  vec3 pigmentWeightedColor = vec3(0.0);
-  float pigmentDensity = 0.0;
-  vec3 nocturnalColor = vec3(0.0);
-  float nocturnalDensity = 0.0;
-  vec3 emissiveGlow = vec3(0.0);
-
-  for (int i = 0; i < ${MAX_CLOUDS}; i++) {
-    if (i >= uCloudCount) break;
-
-    vec4 pr = uCloudPosRad[i];
-    float strength = pr.w;
-    if (strength <= 0.001) continue;
-
-    vec4 c1 = uCloudCol1[i];
-    vec4 c2 = uCloudCol2[i];
-    float bloom = c1.w;
-    float isBranch = step(c2.w, 0.0); // negative w => outward category tree branch node
-    float swirl = abs(c2.w);
-
-    vec2 delta = uv - pr.xy;
-    delta.x *= aspect;
-
-    // Express local offset in (radial, tangential) coordinates relative to this node's angle
-    vec2 nodeVec = vec2((pr.x - 0.5) * aspect, pr.y - 0.5);
-    float nodeLen = max(0.001, length(nodeVec));
-    vec2 radDir = nodeVec / nodeLen;
-    vec2 tanDir = vec2(-radDir.y, radDir.x);
-
-    // Local fluid swirl warp confined tightly around the splash or outward branch limb
-    float dist = length(delta);
-    float swirlAngle = swirl * (0.48 * sin(t * 0.42 + float(i) * 1.7) + 0.55 * (q.x - 0.5)) * exp(-dist * 5.2);
-    float cs = cos(swirlAngle);
-    float sn = sin(swirlAngle);
-    vec2 warpedDelta = mat2(cs, -sn, sn, cs) * delta;
-    warpedDelta += (r - 0.5) * (mix(0.064, 0.056, isBranch) + 0.10 * uDissolve);
-
-    // Ring splashes stretch tangentially along the circle;
-    // Outward category branches stretch radially outward like slender living tree plumes!
-    float localRad = dot(warpedDelta, radDir);
-    float localTan = dot(warpedDelta, tanDir);
-    float rad = pr.z * (1.0 + uCommitted * 0.08 + uDissolve * 0.95);
-    float sigmaR = rad * mix(0.84, 1.78, isBranch);
-    float sigmaT = rad * mix(1.48, 0.58, isBranch);
-
-    float ellipDist2 = (localRad * localRad) / max(0.0004, sigmaR * sigmaR)
-                     + (localTan * localTan) / max(0.0004, sigmaT * sigmaT);
-    float gauss = exp(-ellipDist2 * 0.62);
-
-    // Modulate with living billowing FBM liquid marbling
-    float localNoise = fbm(warpedDelta * mix(5.6, 6.8, isBranch) + vec2(float(i) * 3.1, t * 0.11 * swirl) + q);
-    float cloudShape = gauss * mix(0.26, 1.48, smoothstep(0.16, 0.84, localNoise));
-    float nodeMask = mix(ringFieldMask, branchFieldMask, isBranch);
-    float density = cloudShape * strength * nodeMask * (1.0 - uDissolve);
-
-    if (density <= 0.0001) continue;
-
-    float hueMix = smoothstep(0.20, 0.80, localNoise * 0.62 + r.y * 0.38);
-    vec3 col = mix(c1.rgb, c2.rgb, hueMix);
-
-    float colLum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-
-    if (colLum < 0.30) {
-      nocturnalColor += col * (density * 1.48);
-      nocturnalDensity += density * 1.48;
-    } else {
-      vec3 bodyCol = col;
-      if (colLum > 0.68) {
-        bodyCol = mix(col, col * vec3(0.98, 0.88, 0.74), 0.24);
-      }
-      pigmentWeightedColor += bodyCol * density;
-      pigmentDensity += density;
-    }
-
-    // Subtle luminous marbled filaments moving within the splash
-    float ridgeSignal = clamp(localNoise * 0.56 + fineFilaments * 0.58, 0.0, 1.0);
-    float sparkRidge = pow(ridgeSignal, 3.0);
-    emissiveGlow += col * (bloom * density * sparkRidge * 1.35);
+  for (let i = 0; i < n; i++) {
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(n - 1, i + 1)];
+    let tx = next.x - prev.x;
+    let ty = next.y - prev.y;
+    const len = Math.hypot(tx, ty) || 1;
+    tx /= len;
+    ty /= len;
+    const nx = -ty;
+    const ny = tx;
+    const hw = pts[i].w * 0.5;
+    lx[i] = pts[i].x + nx * hw;
+    ly[i] = pts[i].y + ny * hw;
+    rx[i] = pts[i].x - nx * hw;
+    ry[i] = pts[i].y - ny * hw;
   }
 
-  vec3 canvasWhite = vec3(1.0);
-  float totalDensity = pigmentDensity + nocturnalDensity;
-
-  if (totalDensity <= 0.0001) {
-    gl_FragColor = vec4(canvasWhite, 1.0);
-    return;
+  ctx.beginPath();
+  ctx.moveTo(lx[0], ly[0]);
+  for (let i = 1; i < n; i++) {
+    ctx.lineTo(lx[i], ly[i]);
   }
-
-  vec3 composed = canvasWhite;
-
-  if (pigmentDensity > 0.0001) {
-    vec3 avgChromatic = pigmentWeightedColor / pigmentDensity;
-    float chromOpacity = smoothstep(0.0, 1.0, 1.0 - exp(-pigmentDensity * 1.65));
-    composed = mix(composed, avgChromatic, chromOpacity);
+  for (let i = n - 1; i >= 0; i--) {
+    ctx.lineTo(rx[i], ry[i]);
   }
-
-  if (nocturnalDensity > 0.0001) {
-    vec3 avgNocturnal = nocturnalColor / nocturnalDensity;
-    float nocOpacity = smoothstep(0.0, 1.0, 1.0 - exp(-nocturnalDensity * 1.95));
-    composed = mix(composed, avgNocturnal, nocOpacity);
-  }
-
-  float darkBoost = smoothstep(0.0, 0.75, nocturnalDensity);
-  float glowReceptivity = mix(0.32, 1.05, clamp(totalDensity * 0.55 + darkBoost * 0.65, 0.0, 1.0));
-  vec3 bloomContribution = emissiveGlow * glowReceptivity * branchFieldMask * (1.0 - uDissolve);
-  composed = 1.0 - (1.0 - composed) * exp(-bloomContribution * 1.25);
-
-  gl_FragColor = vec4(clamp(composed, 0.0, 1.0), 1.0);
+  ctx.closePath();
+  ctx.fillStyle = fillStyle;
+  ctx.fill();
 }
-`;
 
 export class NebulaRenderer {
   private canvas: HTMLCanvasElement;
-  private gl: WebGLRenderingContext | null = null;
-  private ctx2d: CanvasRenderingContext2D | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
 
-  private program: WebGLProgram | null = null;
-  private quadBuffer: WebGLBuffer | null = null;
-
-  // Low-res FBO for live luminance sampling
-  private lumFbo: WebGLFramebuffer | null = null;
-  private lumTex: WebGLTexture | null = null;
-  private lumPixels = new Uint8Array(LUM_W * LUM_H * 4);
+  private lumCanvas: HTMLCanvasElement;
+  private lumCtx: CanvasRenderingContext2D | null;
   private lumGrid = new Float32Array(LUM_W * LUM_H).fill(1.0);
 
-  private fallbackOffscreen: HTMLCanvasElement | null = null;
-  private fallbackCtx: CanvasRenderingContext2D | null = null;
+  private wordNodes: RingWordNode[] = [];
+  private branches = new Map<string, BranchCluster>();
+  private pulses: BranchHighlightPulse[] = [];
 
-  private uniforms: Record<string, WebGLUniformLocation | null> = {};
-
-  private nodes: ActiveCloudNode[] = [];
   private rafId: number | null = null;
   private startTime = performance.now();
   private lastFrameTime = performance.now();
   private frameCounter = 0;
+
+  private currentArcEnd = HEPTA_START_ANGLE;
+  private targetArcEnd = HEPTA_START_ANGLE;
 
   private targetCommitted = 0.0;
   private currentCommitted = 0.0;
 
   private dissolving = false;
   private dissolveProgress = 0.0;
-  private dissolveDuration = 1.65;
-
-  private posRadData = new Float32Array(MAX_CLOUDS * 4);
-  private col1Data = new Float32Array(MAX_CLOUDS * 4);
-  private col2Data = new Float32Array(MAX_CLOUDS * 4);
+  private dissolveDuration = 1.55;
 
   private onFrameCallback?: () => void;
 
   constructor(canvas: HTMLCanvasElement, onFrame?: () => void) {
     this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
     this.onFrameCallback = onFrame;
-    this.initContext();
+
+    this.lumCanvas = document.createElement('canvas');
+    this.lumCanvas.width = LUM_W;
+    this.lumCanvas.height = LUM_H;
+    this.lumCtx = this.lumCanvas.getContext('2d', { willReadFrequently: true });
+
     this.resize();
-  }
-
-  private initContext(): void {
-    const gl =
-      (this.canvas.getContext('webgl', {
-        alpha: false,
-        antialias: false,
-        depth: false,
-        stencil: false,
-        premultipliedAlpha: false,
-      }) as WebGLRenderingContext | null) ||
-      (this.canvas.getContext('experimental-webgl') as WebGLRenderingContext | null);
-
-    if (gl && this.initWebGL(gl)) {
-      this.gl = gl;
-      return;
-    }
-
-    this.gl = null;
-    this.ctx2d = this.canvas.getContext('2d');
-    this.fallbackOffscreen = document.createElement('canvas');
-    this.fallbackOffscreen.width = LUM_W;
-    this.fallbackOffscreen.height = LUM_H;
-    this.fallbackCtx = this.fallbackOffscreen.getContext('2d', { willReadFrequently: true });
-  }
-
-  private compileShader(gl: WebGLRenderingContext, type: number, src: string): WebGLShader | null {
-    const shader = gl.createShader(type);
-    if (!shader) return null;
-    gl.shaderSource(shader, src);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      gl.deleteShader(shader);
-      return null;
-    }
-    return shader;
-  }
-
-  private initWebGL(gl: WebGLRenderingContext): boolean {
-    const vs = this.compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
-    const fs = this.compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
-    if (!vs || !fs) return false;
-
-    const prog = gl.createProgram();
-    if (!prog) return false;
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      gl.deleteProgram(prog);
-      return false;
-    }
-
-    this.program = prog;
-    gl.useProgram(prog);
-
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
-      gl.STATIC_DRAW,
-    );
-    this.quadBuffer = buf;
-
-    const aPos = gl.getAttribLocation(prog, 'aPosition');
-    gl.enableVertexAttribArray(aPos);
-    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
-
-    this.uniforms = {
-      uResolution: gl.getUniformLocation(prog, 'uResolution'),
-      uTime: gl.getUniformLocation(prog, 'uTime'),
-      uRingRadius: gl.getUniformLocation(prog, 'uRingRadius'),
-      uCommitted: gl.getUniformLocation(prog, 'uCommitted'),
-      uDissolve: gl.getUniformLocation(prog, 'uDissolve'),
-      uCloudCount: gl.getUniformLocation(prog, 'uCloudCount'),
-      uCloudPosRad: gl.getUniformLocation(prog, 'uCloudPosRad[0]'),
-      uCloudCol1: gl.getUniformLocation(prog, 'uCloudCol1[0]'),
-      uCloudCol2: gl.getUniformLocation(prog, 'uCloudCol2[0]'),
-    };
-
-    const tex = gl.createTexture();
-    const fbo = gl.createFramebuffer();
-    if (tex && fbo) {
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        LUM_W,
-        LUM_H,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        null,
-      );
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
-        this.lumTex = tex;
-        this.lumFbo = fbo;
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    }
-
-    return true;
   }
 
   public resize(): void {
@@ -458,9 +296,6 @@ export class NebulaRenderer {
     }
   }
 
-  /**
-   * Transitions between Drafting (`safeZone=true` -> `committed=0`) and Committed (`safeZone=false` -> `committed=1`).
-   */
   public setSafeZone(drafting: boolean, immediate = false): void {
     this.targetCommitted = drafting ? 0.0 : 1.0;
     if (immediate) {
@@ -468,121 +303,200 @@ export class NebulaRenderer {
     }
   }
 
-  private getEffectiveRingRadius(): number {
-    const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-    return Math.min(HEPTA_RING_RADIUS, aspect * 0.37);
+  /**
+   * Triggers a crisp luminous expanding highlight ripple right around a newly sprouted branch knot.
+   */
+  public triggerBranchHighlight(
+    angle: number,
+    radialOffset: number,
+    hue: number,
+    saturation: number,
+    luminance: number,
+  ): void {
+    const color = hslToRgb(
+      hue,
+      Math.min(1, saturation * 1.15),
+      Math.max(0.28, Math.min(0.62, luminance + 0.08)),
+    );
+    this.pulses.push({
+      angle,
+      radialOffset,
+      age: 0,
+      duration: 1.35,
+      color,
+    });
+    if (this.pulses.length > 6) {
+      this.pulses.shift();
+    }
   }
 
-  /**
-   * Synchronizes active procedural splash nodes along the clockwise 1-to-11 o'clock Heptapod circle.
-   */
   public syncSeeds(seeds: NebulaCloudSeed[], immediate = false): void {
-    const incomingIds = new Set(seeds.map((s) => s.id));
+    // Separate primary clockwise ring word nodes (branchTier === 0) from branch metadata
+    const ringSeeds = seeds.filter((s) => (s.branchTier ?? 0) === 0);
+    const incomingIds = new Set(ringSeeds.map((s) => s.id));
 
-    for (const node of this.nodes) {
+    for (const node of this.wordNodes) {
       if (!incomingIds.has(node.id)) {
         node.releasing = true;
         node.targetStrength = 0;
       }
     }
 
-    const existingMap = new Map(this.nodes.map((n) => [n.id, n]));
-    const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-    const ringR = this.getEffectiveRingRadius();
+    const existingMap = new Map(this.wordNodes.map((n) => [n.id, n]));
+    const familyCounts = new Map<string, number>();
+    const familyRoot = new Map<
+      string,
+      {
+        angle: number;
+        color1: [number, number, number];
+        color2: [number, number, number];
+        swirlVelocity: number;
+        seed: number;
+      }
+    >();
 
-    for (let idx = 0; idx < seeds.length; idx++) {
-      const seed = seeds[idx];
+    let maxAngle = HEPTA_START_ANGLE;
+
+    for (let idx = 0; idx < ringSeeds.length; idx++) {
+      const seed = ringSeeds[idx];
       const existing = existingMap.get(seed.id);
       const { profile } = seed;
 
       const targetAngle =
         typeof seed.angle === 'number'
           ? seed.angle
-          : -Math.PI / 3 + (seeds.length > 1 ? (idx / (seeds.length - 1)) * ((5 * Math.PI) / 3) : 0);
-      const radialJitter = typeof seed.radialJitter === 'number' ? seed.radialJitter : 0;
-      const branchTier = seed.branchTier ?? 0;
-      const targetBranchOffset = seed.branchRadialOffset ?? 0;
+          : HEPTA_START_ANGLE +
+            (ringSeeds.length > 1
+              ? (idx / (ringSeeds.length - 1)) * (HEPTA_END_ANGLE - HEPTA_START_ANGLE)
+              : 0);
 
-      const c1 = hslToRgb(
-        profile.hue,
-        Math.min(1, profile.saturation * 1.08),
-        profile.luminance,
-      );
-      const c2 = hslToRgb(
-        profile.secondaryHue,
-        Math.min(1, profile.saturation * 0.98),
-        Math.max(0.08, Math.min(0.88, profile.luminance + (profile.luminance < 0.3 ? 0.08 : -0.06))),
-      );
+      if (targetAngle > maxAngle) maxAngle = targetAngle;
+
+      // Rich, high-contrast saturated liquid ink colors (slightly deeper so crisp calligraphic ink pops on #FFFFFF!)
+      const inkLum1 = Math.max(0.14, Math.min(0.50, profile.luminance * 0.88));
+      const inkLum2 = Math.max(0.18, Math.min(0.56, profile.luminance * 0.98));
+      const c1 = hslToRgb(profile.hue, Math.min(0.95, profile.saturation * 1.15), inkLum1);
+      const c2 = hslToRgb(profile.secondaryHue, Math.min(0.92, profile.saturation * 1.05), inkLum2);
+
+      if (profile.category !== 'function') {
+        const fid = profile.familyId || 'cosmos';
+        familyCounts.set(fid, (familyCounts.get(fid) ?? 0) + 1);
+        if (!familyRoot.has(fid)) {
+          familyRoot.set(fid, {
+            angle: targetAngle,
+            color1: c1,
+            color2: c2,
+            swirlVelocity: profile.swirlVelocity,
+            seed: profile.seed,
+          });
+        }
+      }
 
       if (existing) {
         existing.releasing = false;
         existing.targetAngle = targetAngle;
-        existing.radialJitter = radialJitter;
-        existing.branchTier = branchTier;
-        existing.targetBranchOffset = targetBranchOffset;
-        existing.radius = seed.radius;
+        existing.radialJitter = seed.radialJitter ?? 0;
+        existing.familyOccurrence = seed.familyOccurrence ?? 1;
         existing.color1 = c1;
         existing.color2 = c2;
-        existing.luminance = profile.luminance;
-        existing.bloom = profile.bloom;
         existing.swirlVelocity = profile.swirlVelocity;
         existing.targetStrength = profile.weight;
+        existing.weight = profile.weight;
         if (immediate) {
           existing.currentAngle = targetAngle;
-          existing.currentBranchOffset = targetBranchOffset;
           existing.currentStrength = profile.weight;
         }
       } else {
-        const phase = ((profile.seed % 1000) / 1000) * Math.PI * 2;
-        // New branch nodes sprout outward smoothly from the circle ring!
-        const initialBranchOffset = immediate ? targetBranchOffset : 0;
-        const r = ringR + radialJitter + initialBranchOffset;
-        const startX = 0.5 + (Math.cos(targetAngle) * r) / Math.max(0.4, aspect);
-        const startY = 0.5 + Math.sin(targetAngle) * r;
-
-        this.nodes.push({
+        this.wordNodes.push({
           id: seed.id,
           targetAngle,
           currentAngle: targetAngle,
-          radialJitter,
-          branchTier,
-          targetBranchOffset,
-          currentBranchOffset: initialBranchOffset,
-          currentX: startX,
-          currentY: startY,
-          radius: seed.radius,
+          radialJitter: seed.radialJitter ?? 0,
+          familyId: profile.familyId || 'cosmos',
+          familyOccurrence: seed.familyOccurrence ?? 1,
           color1: c1,
           color2: c2,
-          luminance: profile.luminance,
-          bloom: profile.bloom,
           swirlVelocity: profile.swirlVelocity,
           targetStrength: profile.weight,
           currentStrength: immediate ? profile.weight : 0.01,
-          phase,
+          weight: profile.weight,
+          seed: profile.seed,
+          phase: ((profile.seed % 1000) / 1000) * Math.PI * 2,
           releasing: false,
         });
       }
     }
 
-    if (this.nodes.length > MAX_CLOUDS) {
-      this.nodes.sort((a, b) => {
-        if (a.releasing !== b.releasing) return a.releasing ? -1 : 1;
-        return 0;
-      });
-      while (this.nodes.length > MAX_CLOUDS) {
-        this.nodes.shift();
+    // Smoothly grow the clockwise ink arc end from 1 o'clock toward 11 o'clock
+    this.targetArcEnd =
+      ringSeeds.length === 0
+        ? HEPTA_START_ANGLE
+        : ringSeeds.length === 1
+          ? HEPTA_START_ANGLE + 0.34
+          : Math.min(HEPTA_END_ANGLE, maxAngle + 0.06);
+
+    if (immediate) {
+      this.currentArcEnd = this.targetArcEnd;
+    }
+
+    // Sync outward category branch clusters (every family with 2+ semantic words)
+    const activeFamilies = new Set<string>();
+    for (const [fid, count] of familyCounts.entries()) {
+      if (count < 2) continue;
+      const root = familyRoot.get(fid);
+      if (!root) continue;
+      activeFamilies.add(fid);
+
+      const existingBranch = this.branches.get(fid);
+      if (existingBranch) {
+        existingBranch.releasing = false;
+        existingBranch.targetAngle = root.angle;
+        existingBranch.targetCount = count;
+        existingBranch.color1 = root.color1;
+        existingBranch.color2 = root.color2;
+        existingBranch.swirlVelocity = root.swirlVelocity;
+        if (immediate) {
+          existingBranch.currentAngle = root.angle;
+          existingBranch.currentGrowth = count >= 3 ? 1.48 : 1.0;
+        }
+      } else {
+        const geom = generateBranchGeometry(root.seed ^ 0x51a7b3);
+        this.branches.set(fid, {
+          familyId: fid,
+          targetAngle: root.angle,
+          currentAngle: root.angle,
+          targetCount: count,
+          currentGrowth: immediate ? (count >= 3 ? 1.48 : 1.0) : 0.02,
+          color1: root.color1,
+          color2: root.color2,
+          swirlVelocity: root.swirlVelocity,
+          seed: root.seed,
+          tendrils: geom.tendrils,
+          splatters: geom.splatters,
+          releasing: false,
+        });
+      }
+    }
+
+    for (const [fid, br] of this.branches.entries()) {
+      if (!activeFamilies.has(fid)) {
+        br.releasing = true;
       }
     }
   }
 
-  public triggerDissolve(durationSec = 1.65): void {
+  public triggerDissolve(durationSec = 1.55): void {
     this.dissolving = true;
     this.dissolveProgress = 0.0;
     this.dissolveDuration = durationSec;
   }
 
   public resetToCleanWhite(): void {
-    this.nodes = [];
+    this.wordNodes = [];
+    this.branches.clear();
+    this.pulses = [];
+    this.currentArcEnd = HEPTA_START_ANGLE;
+    this.targetArcEnd = HEPTA_START_ANGLE;
     this.dissolving = false;
     this.dissolveProgress = 0.0;
     this.targetCommitted = 0.0;
@@ -634,16 +548,6 @@ export class NebulaRenderer {
 
   public destroy(): void {
     this.stop();
-    if (this.gl) {
-      if (this.lumFbo) this.gl.deleteFramebuffer(this.lumFbo);
-      if (this.lumTex) this.gl.deleteTexture(this.lumTex);
-      if (this.quadBuffer) this.gl.deleteBuffer(this.quadBuffer);
-      if (this.program) this.gl.deleteProgram(this.program);
-    }
-    this.lumFbo = null;
-    this.lumTex = null;
-    this.quadBuffer = null;
-    this.program = null;
   }
 
   private step(now: number): void {
@@ -653,197 +557,426 @@ export class NebulaRenderer {
     this.frameCounter += 1;
 
     this.currentCommitted +=
-      (this.targetCommitted - this.currentCommitted) * (1 - Math.exp(-2.6 * dt));
+      (this.targetCommitted - this.currentCommitted) * (1 - Math.exp(-3.0 * dt));
+
+    this.currentArcEnd +=
+      (this.targetArcEnd - this.currentArcEnd) * (1 - Math.exp(-3.8 * dt));
 
     if (this.dissolving) {
       this.dissolveProgress = Math.min(1.0, this.dissolveProgress + dt / this.dissolveDuration);
     }
 
-    const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-    const ringR = this.getEffectiveRingRadius();
-
-    for (let i = this.nodes.length - 1; i >= 0; i--) {
-      const node = this.nodes[i];
-      const rate = node.releasing ? 3.0 : 2.6;
-      node.currentStrength +=
-        (node.targetStrength - node.currentStrength) * (1 - Math.exp(-rate * dt));
-
-      if (node.releasing && node.currentStrength < 0.006) {
-        this.nodes.splice(i, 1);
-        continue;
+    for (let i = this.wordNodes.length - 1; i >= 0; i--) {
+      const n = this.wordNodes[i];
+      n.currentStrength +=
+        (n.targetStrength - n.currentStrength) * (1 - Math.exp(-(n.releasing ? 4.2 : 3.6) * dt));
+      n.currentAngle +=
+        (n.targetAngle - n.currentAngle) * (1 - Math.exp(-4.0 * dt));
+      if (n.releasing && n.currentStrength < 0.01) {
+        this.wordNodes.splice(i, 1);
       }
-
-      // Smoothly glide along the circle and grow outward along category branches
-      node.currentAngle +=
-        (node.targetAngle - node.currentAngle) * (1 - Math.exp(-3.4 * dt));
-      node.currentBranchOffset +=
-        (node.targetBranchOffset - node.currentBranchOffset) * (1 - Math.exp(-2.4 * dt));
-
-      // Continuous organic breathing & gentle sway (branches sway slightly more at outer tips like living fronds)
-      const spd = 0.34 * node.swirlVelocity;
-      const swayAmp = node.branchTier > 0 ? 0.028 + node.branchTier * 0.012 : 0.036;
-      const swayAngle = Math.sin(elapsed * spd + node.phase) * swayAmp;
-      const breatheR = Math.cos(elapsed * spd * 1.15 + node.phase * 1.3) * 0.011;
-      const dissolveExpand = this.dissolveProgress * this.dissolveProgress * 0.22;
-
-      const liveAngle = node.currentAngle + swayAngle;
-      const liveR = ringR + node.radialJitter + node.currentBranchOffset + breatheR + dissolveExpand;
-
-      node.currentX = 0.5 + (Math.cos(liveAngle) * liveR) / Math.max(0.4, aspect);
-      node.currentY = 0.5 + Math.sin(liveAngle) * liveR;
     }
 
-    if (this.gl && this.program) {
-      this.renderWebGL(elapsed, ringR);
-    } else if (this.ctx2d) {
-      this.renderCanvas2DFallback(elapsed, ringR);
+    for (const [fid, br] of this.branches.entries()) {
+      const goalGrowth = br.releasing ? 0 : br.targetCount >= 3 ? 1.48 : 1.0;
+      br.currentGrowth +=
+        (goalGrowth - br.currentGrowth) * (1 - Math.exp(-(br.releasing ? 4.2 : 3.2) * dt));
+      br.currentAngle +=
+        (br.targetAngle - br.currentAngle) * (1 - Math.exp(-3.8 * dt));
+      if (br.releasing && br.currentGrowth < 0.015) {
+        this.branches.delete(fid);
+      }
     }
+
+    for (let p = this.pulses.length - 1; p >= 0; p--) {
+      this.pulses[p].age += dt / this.pulses[p].duration;
+      if (this.pulses[p].age >= 1.0) {
+        this.pulses.splice(p, 1);
+      }
+    }
+
+    this.render(elapsed);
 
     if (this.onFrameCallback) {
       this.onFrameCallback();
     }
   }
 
-  private renderWebGL(elapsed: number, ringR: number): void {
-    const gl = this.gl!;
-    const count = Math.min(MAX_CLOUDS, this.nodes.length);
+  private render(elapsed: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
 
-    for (let i = 0; i < count; i++) {
-      const n = this.nodes[i];
-      const o = i * 4;
-      this.posRadData[o] = n.currentX;
-      this.posRadData[o + 1] = n.currentY;
-      this.posRadData[o + 2] = n.radius;
-      this.posRadData[o + 3] = n.currentStrength;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = this.canvas.width / dpr;
+    const h = this.canvas.height / dpr;
+    const minDim = Math.min(w, h);
 
-      this.col1Data[o] = n.color1[0];
-      this.col1Data[o + 1] = n.color1[1];
-      this.col1Data[o + 2] = n.color1[2];
-      this.col1Data[o + 3] = n.bloom;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      this.col2Data[o] = n.color2[0];
-      this.col2Data[o + 1] = n.color2[1];
-      this.col2Data[o + 2] = n.color2[2];
-      // Negative swirlVelocity signals an outward category branch node to the fragment shader
-      this.col2Data[o + 3] = n.branchTier > 0 ? -Math.abs(n.swirlVelocity) : Math.abs(n.swirlVelocity);
-    }
-
-    gl.useProgram(this.program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
-
-    gl.uniform1f(this.uniforms.uTime, elapsed);
-    gl.uniform1f(this.uniforms.uRingRadius, ringR);
-    gl.uniform1f(this.uniforms.uCommitted, this.currentCommitted);
-    gl.uniform1f(this.uniforms.uDissolve, this.dissolveProgress);
-    gl.uniform1i(this.uniforms.uCloudCount, count);
-
-    if (count > 0) {
-      gl.uniform4fv(this.uniforms.uCloudPosRad, this.posRadData);
-      gl.uniform4fv(this.uniforms.uCloudCol1, this.col1Data);
-      gl.uniform4fv(this.uniforms.uCloudCol2, this.col2Data);
-    }
-
-    // 1. Full-resolution screen pass
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.uniform2f(this.uniforms.uResolution, this.canvas.width, this.canvas.height);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-    // 2. Downsampled 80x48 luminance readback every 2nd frame (~30Hz)
-    if (this.lumFbo && (this.frameCounter % 2 === 0 || count === 0)) {
-      if (count === 0) {
-        this.lumGrid.fill(1.0);
-      } else {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.lumFbo);
-        gl.viewport(0, 0, LUM_W, LUM_H);
-        const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-        gl.uniform2f(this.uniforms.uResolution, LUM_H * aspect, LUM_H);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        gl.readPixels(0, 0, LUM_W, LUM_H, gl.RGBA, gl.UNSIGNED_BYTE, this.lumPixels);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-
-        for (let row = 0; row < LUM_H; row++) {
-          const glRow = LUM_H - 1 - row;
-          const dstOffset = row * LUM_W;
-          const srcOffset = glRow * LUM_W * 4;
-          for (let col = 0; col < LUM_W; col++) {
-            const p = srcOffset + col * 4;
-            const rLin = srgbChannelToLinear(this.lumPixels[p] / 255);
-            const gLin = srgbChannelToLinear(this.lumPixels[p + 1] / 255);
-            const bLin = srgbChannelToLinear(this.lumPixels[p + 2] / 255);
-            this.lumGrid[dstOffset + col] = 0.2126 * rLin + 0.7152 * gLin + 0.0722 * bLin;
-          }
-        }
-      }
-    }
-  }
-
-  private renderCanvas2DFallback(elapsed: number, ringR: number): void {
-    const ctx = this.ctx2d!;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-
+    // Pure clean white background
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, w, h);
 
-    if (this.nodes.length === 0) {
+    const activeNodes = this.wordNodes
+      .filter((n) => n.currentStrength > 0.02)
+      .sort((a, b) => a.currentAngle - b.currentAngle);
+
+    if (activeNodes.length === 0 && this.pulses.length === 0) {
       this.lumGrid.fill(1.0);
+      ctx.restore();
       return;
     }
 
-    for (const n of this.nodes) {
-      const alpha = Math.min(0.85, n.currentStrength * 0.65 * (1 - this.dissolveProgress));
-      if (alpha <= 0.01) continue;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const baseR = minDim * (HEPTA_RING_RADIUS + 0.014); // Crisp circular ring with generous center breathing room
+    const unit = minDim / 780;
+    const fadeOut = 1 - this.dissolveProgress;
+    const dissolveExpand = this.dissolveProgress * this.dissolveProgress * minDim * 0.16;
 
-      const cx = n.currentX * w;
-      const cy = n.currentY * h;
-      const rad = n.radius * h * 1.35;
+    // Continuous living organic wave along the ink ring (Arrival liquid-ink suspended in air)
+    const ringRadiusAt = (angle: number, strandOffset = 0): number => {
+      const organicWave =
+        Math.sin(angle * 3.0 + elapsed * 0.48) * (4.2 * unit) +
+        Math.cos(angle * 5.0 - elapsed * 0.36) * (2.5 * unit) +
+        Math.sin(angle * 9.0 + elapsed * 0.65) * (1.2 * unit);
+      return baseR + organicWave + strandOffset + dissolveExpand;
+    };
 
-      const r1 = Math.round(n.color1[0] * 255);
-      const g1 = Math.round(n.color1[1] * 255);
-      const b1 = Math.round(n.color1[2] * 255);
-      const r2 = Math.round(n.color2[0] * 255);
-      const g2 = Math.round(n.color2[1] * 255);
-      const b2 = Math.round(n.color2[2] * 255);
+    // Sample smoothly blended semantic color at any clockwise angle along the ring
+    const sampleColorAtAngle = (angle: number): [number, number, number] => {
+      if (activeNodes.length === 0) return [36, 40, 58];
+      if (activeNodes.length === 1) return activeNodes[0].color1;
+      if (angle <= activeNodes[0].currentAngle) return activeNodes[0].color1;
+      const last = activeNodes[activeNodes.length - 1];
+      if (angle >= last.currentAngle) return last.color1;
 
-      const wobbleX = Math.cos(elapsed * 0.7 + n.phase) * rad * 0.12;
-      const wobbleY = Math.sin(elapsed * 0.6 + n.phase) * rad * 0.12;
+      for (let i = 0; i < activeNodes.length - 1; i++) {
+        const a = activeNodes[i];
+        const b = activeNodes[i + 1];
+        if (angle >= a.currentAngle && angle <= b.currentAngle) {
+          const span = Math.max(0.0001, b.currentAngle - a.currentAngle);
+          const t = (angle - a.currentAngle) / span;
+          return lerpRgb(a.color1, b.color1, t);
+        }
+      }
+      return last.color1;
+    };
 
-      const grad = ctx.createRadialGradient(
-        cx + wobbleX,
-        cy + wobbleY,
-        rad * 0.05,
-        cx,
-        cy,
-        rad,
-      );
-      grad.addColorStop(0, `rgba(${r1}, ${g1}, ${b1}, ${alpha})`);
-      grad.addColorStop(0.55, `rgba(${r2}, ${g2}, ${b2}, ${alpha * 0.45})`);
-      grad.addColorStop(1, `rgba(${r2}, ${g2}, ${b2}, 0)`);
+    // Local ink thickness modulation: slender sinuous ring swelling organically at words & branch knots
+    const ringWidthAt = (angle: number, u: number): number => {
+      // Sharp calligraphic taper at both open ends (1 o'clock start & live clockwise tip)
+      const startTaper = Math.min(1, Math.pow(u / 0.085, 0.72));
+      const endTaper = Math.min(1, Math.pow((1 - u) / 0.10, 0.78));
+      const tipEnvelope = Math.max(0.03, Math.min(startTaper, endTaper));
 
-      ctx.fillStyle = grad;
+      let width = (3.4 + Math.sin(angle * 7.0 + elapsed * 0.55) * 1.15 + Math.cos(angle * 13.0 - elapsed * 0.4) * 0.75) * unit;
+
+      // Subtle bumpy organic ink swells at each word node
+      for (let i = 0; i < activeNodes.length; i++) {
+        const n = activeNodes[i];
+        const d = Math.abs(angle - n.currentAngle);
+        if (d < 0.18) {
+          const bell = Math.cos((d / 0.18) * Math.PI * 0.5);
+          const bumpy = 0.75 + 0.35 * Math.sin(angle * 23.0 + n.phase + elapsed * 0.4);
+          width += bell * bell * n.currentStrength * (4.6 * bumpy) * unit;
+        }
+      }
+
+      // Dramatic organic ink-splash knot swell at each active outward category branch
+      for (const br of this.branches.values()) {
+        const d = Math.abs(angle - br.currentAngle);
+        if (d < 0.24) {
+          const bell = Math.cos((d / 0.24) * Math.PI * 0.5);
+          width += bell * bell * br.currentGrowth * 11.5 * unit;
+        }
+      }
+
+      return Math.max(0.35 * unit, width * tipEnvelope * (0.35 + 0.65 * fadeOut));
+    };
+
+    // 1. RENDER MAIN SLENDER ORGANIC LIQUID-INK RING (clockwise from 1 o'clock -> currentArcEnd)
+    const arcSpan = Math.max(0.02, this.currentArcEnd - HEPTA_START_ANGLE);
+    const totalSteps = Math.max(28, Math.floor((arcSpan / (Math.PI * 2)) * 180));
+
+    // Precompute continuous ribbon edges so color transitions smoothly without any overlap seams
+    const leftPts: Array<[number, number]> = [];
+    const rightPts: Array<[number, number]> = [];
+    const stepAngles: number[] = [];
+
+    for (let s = 0; s <= totalSteps; s++) {
+      const u = s / totalSteps;
+      const angle = HEPTA_START_ANGLE + u * arcSpan;
+      stepAngles.push(angle);
+
+      const r = ringRadiusAt(angle);
+      const halfW = ringWidthAt(angle, u) * 0.5;
+      // Asymmetric organic bumpy edge (outer edge slightly more textured like wet ink stain)
+      const outerBump = Math.sin(angle * 19.0 + elapsed * 0.5) * halfW * 0.28;
+      const innerBump = Math.cos(angle * 15.0 - elapsed * 0.42) * halfW * 0.18;
+
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      leftPts.push([cx + cosA * (r + halfW + outerBump), cy + sinA * (r + halfW + outerBump)]);
+      rightPts.push([cx + cosA * (r - halfW + innerBump), cy + sinA * (r - halfW + innerBump)]);
+    }
+
+    // Draw seamless abutting colored quads along the living calligraphic ring
+    for (let s = 0; s < totalSteps; s++) {
+      const midAngle = (stepAngles[s] + stepAngles[s + 1]) * 0.5;
+      const col = sampleColorAtAngle(midAngle);
       ctx.beginPath();
-      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.moveTo(leftPts[s][0], leftPts[s][1]);
+      ctx.lineTo(leftPts[s + 1][0], leftPts[s + 1][1]);
+      ctx.lineTo(rightPts[s + 1][0], rightPts[s + 1][1]);
+      ctx.lineTo(rightPts[s][0], rightPts[s][1]);
+      ctx.closePath();
+      ctx.fillStyle = rgbStr(col, 0.93 * fadeOut);
       ctx.fill();
     }
 
-    // Keep inner sanctuary crisp white
-    const innerR = ringR * h * 0.74;
-    const innerGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, innerR * 0.5, w * 0.5, h * 0.5, innerR);
-    innerGrad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    innerGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = innerGrad;
-    ctx.fillRect(0, 0, w, h);
+    // 2. DELICATE SPLIT DRY-BRUSH FILAMENT STRANDS (just like Image 2's slender split calligraphy edges)
+    if (arcSpan > 0.35) {
+      for (let strand = 0; strand < 2; strand++) {
+        const strandStartU = strand === 0 ? 0.04 : 0.62;
+        const strandEndU = strand === 0 ? 0.42 : 0.97;
+        const segs = 34;
+        const pts: Array<{ x: number; y: number; w: number }> = [];
+        const offsetSign = strand === 0 ? 1 : -1;
 
-    if (this.fallbackCtx && this.fallbackOffscreen && this.frameCounter % 2 === 0) {
-      this.fallbackCtx.drawImage(this.canvas, 0, 0, LUM_W, LUM_H);
-      const img = this.fallbackCtx.getImageData(0, 0, LUM_W, LUM_H).data;
+        for (let s = 0; s <= segs; s++) {
+          const k = s / segs;
+          const u = strandStartU + (strandEndU - strandStartU) * k;
+          const angle = HEPTA_START_ANGLE + u * arcSpan;
+          const sep = offsetSign * (4.5 + Math.sin(k * Math.PI) * 5.2) * unit;
+          const r = ringRadiusAt(angle, sep);
+          const env = Math.sin(k * Math.PI);
+          pts.push({
+            x: cx + Math.cos(angle) * r,
+            y: cy + Math.sin(angle) * r,
+            w: Math.max(0.25 * unit, env * 2.1 * unit * fadeOut),
+          });
+        }
+        const col = sampleColorAtAngle(HEPTA_START_ANGLE + ((strandStartU + strandEndU) * 0.5) * arcSpan);
+        fillInkRibbon(ctx, pts, rgbStr(col, 0.72 * fadeOut));
+      }
+    }
+
+    // 3. SUBTLE ORGANIC INK-BLOT NUBS AT INDIVIDUAL WORD NODES (coffee-ring texture from Image 1)
+    for (let i = 0; i < activeNodes.length; i++) {
+      const n = activeNodes[i];
+      if (n.currentStrength < 0.15) continue;
+      const r = ringRadiusAt(n.currentAngle);
+      const outX = Math.cos(n.currentAngle);
+      const outY = Math.sin(n.currentAngle);
+      const nubLen = (4.5 + (n.seed % 7) * 1.1) * n.currentStrength * unit;
+      const sway = Math.sin(elapsed * 0.7 * n.swirlVelocity + n.phase) * 0.16;
+      const dir = n.currentAngle + ((n.seed % 3) - 1) * 0.35 + sway;
+
+      const pts: Array<{ x: number; y: number; w: number }> = [];
+      for (let s = 0; s <= 6; s++) {
+        const k = s / 6;
+        const d = k * nubLen;
+        pts.push({
+          x: cx + outX * r + Math.cos(dir) * d,
+          y: cy + outY * r + Math.sin(dir) * d,
+          w: Math.max(0.5 * unit, (4.2 * (1 - k * 0.72)) * n.currentStrength * unit * fadeOut),
+        });
+      }
+      fillInkRibbon(ctx, pts, rgbStr(n.color1, 0.88 * fadeOut));
+    }
+
+    // 4. OUTWARD CATEGORY TREE BRANCHES — ORGANIC INK SPLASH KNOTS + WHIP-LIKE SINUOUS TENDRILS + SPLATTERS
+    for (const br of this.branches.values()) {
+      const growth = br.currentGrowth;
+      if (growth <= 0.02) continue;
+
+      const knotR = ringRadiusAt(br.currentAngle);
+      const kx = cx + Math.cos(br.currentAngle) * knotR;
+      const ky = cy + Math.sin(br.currentAngle) * knotR;
+
+      // 4a. Organic ink-splash knot pooling right on the ring (like Image 2 & 3's bold splash bursts)
+      const knotRadius = (8.5 + growth * 6.5) * unit;
+      ctx.beginPath();
+      const knotVerts = 18;
+      for (let v = 0; v <= knotVerts; v++) {
+        const theta = (v / knotVerts) * Math.PI * 2;
+        const wave =
+          1.0 +
+          0.26 * Math.sin(theta * 3 + br.seed + elapsed * 0.75 * br.swirlVelocity) +
+          0.18 * Math.cos(theta * 5 - elapsed * 0.55);
+        // Stretch knot slightly along the ring tangent
+        const lx = Math.cos(theta) * knotRadius * 1.28 * wave;
+        const ly = Math.sin(theta) * knotRadius * 0.88 * wave;
+        const cosA = Math.cos(br.currentAngle + Math.PI * 0.5);
+        const sinA = Math.sin(br.currentAngle + Math.PI * 0.5);
+        const px = kx + lx * cosA - ly * sinA;
+        const py = ky + lx * sinA + ly * cosA;
+        if (v === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = rgbStr(br.color1, 0.94 * fadeOut);
+      ctx.fill();
+
+      // 4b. Sharp, sinuous, whip-like curved ink tendrils shooting outward (and subtle short inner hooks)
+      const activeTendrilCount = growth > 1.15 ? br.tendrils.length : Math.min(5, br.tendrils.length);
+      const maxBranchReach = minDim * (0.125 + Math.min(1.6, growth) * 0.055);
+
+      for (let tIdx = 0; tIdx < activeTendrilCount; tIdx++) {
+        const td = br.tendrils[tIdx];
+        const tierGate = tIdx < 5 ? Math.min(1, growth) : Math.max(0, Math.min(1, (growth - 0.95) * 1.9));
+        if (tierGate <= 0.02) continue;
+
+        const baseDir = td.inward
+          ? br.currentAngle + Math.PI + td.angleOffset * 0.65
+          : br.currentAngle + td.angleOffset;
+
+        const totalLen = maxBranchReach * td.lengthFactor * tierGate;
+        const col = td.useSecondary ? br.color2 : br.color1;
+        const liveFlex = Math.sin(elapsed * 0.85 * br.swirlVelocity + td.phase) * 0.14;
+
+        const drawWhipTendril = (
+          ox: number,
+          oy: number,
+          startDir: number,
+          length: number,
+          startW: number,
+          bulbFactor: number,
+          allowFork: boolean,
+        ) => {
+          const steps = 16;
+          const pts: Array<{ x: number; y: number; w: number }> = [];
+          let px = ox;
+          let py = oy;
+          let forkX = ox;
+          let forkY = oy;
+          let forkDir = startDir;
+          const forkStep = Math.floor(steps * td.forkAt);
+
+          for (let s = 0; s <= steps; s++) {
+            const k = s / steps;
+            const bend =
+              (td.curve1 + liveFlex) * k * k +
+              Math.sin(k * Math.PI * 1.6 + td.phase) * td.curve2 * 0.28 * k;
+            const dir = startDir + bend;
+
+            // Taper sharply like calligraphy ink, with optional organic bulbous ink-droplet tip (Image 2 & 3!)
+            let w = startW * Math.pow(1 - k, 1.25) + 0.65 * unit;
+            if (k > 0.86 && bulbFactor > 0.8) {
+              const tipK = (k - 0.86) / 0.14;
+              w += Math.sin(tipK * Math.PI) * bulbFactor * 1.65 * unit;
+            }
+            pts.push({ x: px, y: py, w: w * fadeOut });
+
+            if (allowFork && td.forkAt > 0 && s === forkStep) {
+              forkX = px;
+              forkY = py;
+              forkDir = dir;
+            }
+
+            const stepLen = length / steps;
+            px += Math.cos(dir) * stepLen;
+            py += Math.sin(dir) * stepLen;
+          }
+
+          fillInkRibbon(ctx, pts, rgbStr(col, 0.92 * fadeOut));
+
+          // Terminal ink bead droplet at the end of bulbous tendrils
+          if (bulbFactor > 0.8) {
+            ctx.beginPath();
+            ctx.arc(px, py, bulbFactor * 1.45 * unit * fadeOut, 0, Math.PI * 2);
+            ctx.fillStyle = rgbStr(col, 0.92 * fadeOut);
+            ctx.fill();
+          }
+
+          // Recursive organic sub-fork branch
+          if (allowFork && td.forkAt > 0 && length > 24 * unit) {
+            drawWhipTendril(
+              forkX,
+              forkY,
+              forkDir + td.forkSign * (td.forkAngle + liveFlex * 0.6),
+              length * td.forkLenRatio,
+              startW * 0.56,
+              bulbFactor * 0.78,
+              false,
+            );
+          }
+        };
+
+        drawWhipTendril(
+          kx + Math.cos(baseDir) * (knotRadius * 0.45),
+          ky + Math.sin(baseDir) * (knotRadius * 0.45),
+          baseDir,
+          totalLen,
+          td.baseWidth * unit * (0.75 + 0.25 * tierGate),
+          td.bulbTip,
+          !td.inward,
+        );
+      }
+
+      // 4c. Fine crisp ink splatter spray droplets around the branch knot (just like Image 2!)
+      const activeSplatterCount = Math.floor(
+        br.splatters.length * Math.min(1, growth * 0.72),
+      );
+      for (let sIdx = 0; sIdx < activeSplatterCount; sIdx++) {
+        const sp = br.splatters[sIdx];
+        const liveDrift = Math.sin(elapsed * 0.65 * br.swirlVelocity + sp.phase) * 3.5 * unit;
+        const dir = br.currentAngle + sp.angleOffset;
+        const dist = (knotRadius * 0.9 + maxBranchReach * sp.distFactor * 0.85) + liveDrift;
+        const sx = kx + Math.cos(dir) * dist;
+        const sy = ky + Math.sin(dir) * dist;
+        const col = sp.useSecondary ? br.color2 : br.color1;
+
+        ctx.beginPath();
+        ctx.arc(sx, sy, sp.radius * unit * fadeOut, 0, Math.PI * 2);
+        ctx.fillStyle = rgbStr(col, 0.84 * fadeOut);
+        ctx.fill();
+      }
+    }
+
+    // 5. BRANCH SPROUT HIGHLIGHT PULSES (crisp expanding luminous ring + area glow synced with the ding!)
+    for (let p = 0; p < this.pulses.length; p++) {
+      const pulse = this.pulses[p];
+      const age = pulse.age;
+      const env = Math.sin(age * Math.PI) * (1 - age * 0.4);
+      const pr = ringRadiusAt(pulse.angle) + pulse.radialOffset * minDim * 0.35;
+      const px = cx + Math.cos(pulse.angle) * pr;
+      const py = cy + Math.sin(pulse.angle) * pr;
+
+      // Soft luminous area glow around the branch knot
+      const glowR = (28 + age * 72) * unit;
+      const grad = ctx.createRadialGradient(px, py, 2 * unit, px, py, glowR);
+      grad.addColorStop(0, rgbStr(pulse.color, 0.32 * env));
+      grad.addColorStop(0.55, rgbStr(pulse.color, 0.12 * env));
+      grad.addColorStop(1, rgbStr(pulse.color, 0));
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(px, py, glowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp expanding concentric ripple ring
+      const rippleR = (14 + age * 82) * unit;
+      ctx.beginPath();
+      ctx.arc(px, py, rippleR, 0, Math.PI * 2);
+      ctx.strokeStyle = rgbStr(pulse.color, 0.62 * env);
+      ctx.lineWidth = Math.max(0.8, (2.6 * (1 - age * 0.65)) * unit);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Update downsampled luminance grid every 3rd frame for adaptive contrast
+    if (this.lumCtx && this.frameCounter % 3 === 0) {
+      this.lumCtx.drawImage(this.canvas, 0, 0, LUM_W, LUM_H);
+      const img = this.lumCtx.getImageData(0, 0, LUM_W, LUM_H).data;
       for (let i = 0; i < LUM_W * LUM_H; i++) {
-        const p = i * 4;
-        const rLin = srgbChannelToLinear(img[p] / 255);
-        const gLin = srgbChannelToLinear(img[p + 1] / 255);
-        const bLin = srgbChannelToLinear(img[p + 2] / 255);
+        const o = i * 4;
+        const rLin = srgbChannelToLinear(img[o] / 255);
+        const gLin = srgbChannelToLinear(img[o + 1] / 255);
+        const bLin = srgbChannelToLinear(img[o + 2] / 255);
         this.lumGrid[i] = 0.2126 * rLin + 0.7152 * gLin + 0.0722 * bLin;
       }
     }

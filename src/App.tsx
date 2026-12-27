@@ -3,6 +3,7 @@ import { ArchiveDrawer } from './components/ArchiveDrawer';
 import { DissolveParticleSystem, type GlyphSnapshot } from './engine/dissolveParticles';
 import { NebulaRenderer } from './engine/nebulaRenderer';
 import { extractHaikuVisualState } from './engine/semantics';
+import { playBranchDing } from './engine/sound';
 import {
   deleteHaikuFromArchive,
   loadSavedHaikus,
@@ -83,6 +84,9 @@ export const App: React.FC = () => {
 
   const isDissolvingRef = useRef<boolean>(isDissolving);
   isDissolvingRef.current = isDissolving;
+
+  // Track previous category branch counts so we play a ding + highlight pulse whenever a word sprouts/expands a branch
+  const prevBranchCountsRef = useRef<Map<string, number>>(new Map());
 
   // Real-time syllable evaluation
   const syllableInfos = useMemo(() => evaluateHaikuSyllables(lines), [lines]);
@@ -303,11 +307,29 @@ export const App: React.FC = () => {
     };
   }, [updateAdaptiveContrast, refreshGlyphRectCache]);
 
-  // Sync procedural seeds to WebGL renderer whenever semantic tokens change
+  // Sync procedural seeds to WebGL renderer and signal new/expanded category branches with ding + visual highlight
   useEffect(() => {
     if (isDissolving) return;
-    rendererRef.current?.syncSeeds(visualState.seeds);
-  }, [visualState.seeds, isDissolving]);
+    const renderer = rendererRef.current;
+    renderer?.syncSeeds(visualState.seeds);
+
+    const nextCounts = new Map<string, number>();
+    for (const b of visualState.branches) {
+      nextCounts.set(b.familyId, b.count);
+      const prevCount = prevBranchCountsRef.current.get(b.familyId) ?? 0;
+      if (mode === 'drafting' && b.count > prevCount) {
+        playBranchDing(b.familyId, b.count);
+        renderer?.triggerBranchHighlight(
+          b.rootAngle,
+          b.outerOffset,
+          b.hue,
+          b.saturation,
+          b.luminance,
+        );
+      }
+    }
+    prevBranchCountsRef.current = nextCounts;
+  }, [visualState, isDissolving, mode]);
 
   // Refresh glyph bounding boxes when entering Engraved mode or switching archived poems
   useEffect(() => {
@@ -564,6 +586,7 @@ export const App: React.FC = () => {
 
     const finishReset = () => {
       rendererRef.current?.resetToCleanWhite();
+      prevBranchCountsRef.current.clear();
       engravedGlyphElementsRef.current.clear();
       cachedGlyphMetricsRef.current = [];
       setLines(['', '', '']);

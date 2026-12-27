@@ -87,9 +87,20 @@ export function classifyToken(rawToken: string, positionSalt = 0): WordVisualPro
   };
 }
 
+export interface ActiveBranchSummary {
+  familyId: ConceptualFamilyId;
+  count: number;
+  rootAngle: number;
+  outerOffset: number;
+  hue: number;
+  saturation: number;
+  luminance: number;
+}
+
 export interface ExtractedNebulaTokens {
   profiles: WordVisualProfile[];
   seeds: NebulaCloudSeed[];
+  branches: ActiveBranchSummary[];
 }
 
 interface RawExtractedToken {
@@ -201,7 +212,7 @@ export function extractHaikuVisualState(
   const seeds: NebulaCloudSeed[] = [];
 
   if (extracted.length === 0) {
-    return { profiles, seeds };
+    return { profiles, seeds, branches: [] };
   }
 
   // Compute cumulative syllable midpoints so words grow clockwise from 1 o'clock -> 11 o'clock
@@ -286,13 +297,15 @@ export function extractHaikuVisualState(
   const clampBranchAngle = (ang: number) =>
     Math.max(HEPTA_START_ANGLE + 0.04, Math.min(HEPTA_END_ANGLE - 0.04, ang));
 
+  const branches: ActiveBranchSummary[] = [];
+
   for (const [familyId, count] of familyCounts.entries()) {
     if (count < 2) continue;
     const root = familyRootInfo.get(familyId);
     if (!root) continue;
 
     const bSeed = hashString(`branch:${familyId}:${masterSeed}`);
-    const trunkBend = (seededUnit(bSeed, 1) - 0.5) * 0.05;
+    const trunkBend = (seededUnit(bSeed, 1) - 0.5) * 0.045;
     const rootAng = clampBranchAngle(root.angle);
 
     // Helper to create a harmonic same-family pigment variant for each outward branch tier
@@ -301,8 +314,8 @@ export function extractHaikuVisualState(
       const hueShift = (seededUnit(bSeed, 10 + salt) - 0.5) * 16;
       const lumShift =
         root.profile.luminance < 0.25
-          ? tier * 0.045
-          : (forkIdx % 2 === 0 ? 0.03 : -0.04) * tier;
+          ? tier * 0.04
+          : (forkIdx % 2 === 0 ? 0.025 : -0.035) * tier;
 
       return {
         ...root.profile,
@@ -310,11 +323,11 @@ export function extractHaikuVisualState(
         lemma: `${familyId}-b${tier}-${forkIdx}`,
         hue: (root.profile.hue + hueShift + 360) % 360,
         secondaryHue: (root.profile.secondaryHue - hueShift * 0.8 + 360) % 360,
-        saturation: Math.min(0.92, root.profile.saturation * (1.02 - tier * 0.03)),
-        luminance: Math.max(0.11, Math.min(0.76, root.profile.luminance + lumShift)),
+        saturation: Math.min(0.92, root.profile.saturation * (1.04 - tier * 0.02)),
+        luminance: Math.max(0.12, Math.min(0.75, root.profile.luminance + lumShift)),
         bloom: Math.min(0.95, root.profile.bloom * (1.0 + tier * 0.08)),
-        swirlVelocity: root.profile.swirlVelocity * (1.05 + tier * 0.12),
-        weight: Math.max(0.68, 1.02 - tier * 0.11),
+        swirlVelocity: root.profile.swirlVelocity * (1.04 + tier * 0.1),
+        weight: Math.max(0.78, 1.06 - tier * 0.08),
         seed: hashString(`${familyId}:${tier}:${forkIdx}:${masterSeed}`),
       };
     };
@@ -346,24 +359,37 @@ export function extractHaikuVisualState(
       });
     };
 
-    // Tier 1: Outward trunk growing directly off the circle
-    pushBranchNode(1, 0, trunkBend, 0.064, 0.052);
+    // Tier 1: Distinct outward watercolor stem trunk growing cleanly off the circle
+    pushBranchNode(1, 0, trunkBend, 0.068, 0.044);
 
-    // Tier 2 (2+ words): Forked outward expansion (expands twice outward!)
-    const spread2 = 0.095 + seededUnit(bSeed, 2) * 0.035;
-    pushBranchNode(2, 0, trunkBend - spread2, 0.118, 0.043);
-    pushBranchNode(2, 1, trunkBend + spread2 * 1.06, 0.124, 0.041);
+    // Tier 2 (2+ words): Clear forked outward watercolor splashes (expands twice outward!)
+    const spread2 = 0.13 + seededUnit(bSeed, 2) * 0.032;
+    pushBranchNode(2, 0, trunkBend - spread2, 0.124, 0.041);
+    pushBranchNode(2, 1, trunkBend + spread2 * 1.05, 0.13, 0.039);
 
-    // Tier 3 (3+ words): Deeper outer canopy sub-forks
+    let outerOffset = 0.124;
+
+    // Tier 3 (3+ words): Deeper outer crown watercolor sub-forks
     if (count >= 3) {
-      const spread3 = 0.165 + seededUnit(bSeed, 3) * 0.04;
-      pushBranchNode(3, 0, trunkBend - spread3, 0.168, 0.035);
-      pushBranchNode(3, 1, trunkBend + (seededUnit(bSeed, 4) - 0.5) * 0.05, 0.176, 0.037);
+      const spread3 = 0.205 + seededUnit(bSeed, 3) * 0.038;
+      pushBranchNode(3, 0, trunkBend - spread3, 0.178, 0.034);
+      pushBranchNode(3, 1, trunkBend + (seededUnit(bSeed, 4) - 0.5) * 0.045, 0.186, 0.036);
       if (count >= 4) {
-        pushBranchNode(3, 2, trunkBend + spread3, 0.172, 0.034);
+        pushBranchNode(3, 2, trunkBend + spread3, 0.182, 0.033);
       }
+      outerOffset = 0.178;
     }
+
+    branches.push({
+      familyId,
+      count,
+      rootAngle: rootAng,
+      outerOffset,
+      hue: root.profile.hue,
+      saturation: root.profile.saturation,
+      luminance: root.profile.luminance,
+    });
   }
 
-  return { profiles, seeds };
+  return { profiles, seeds, branches };
 }
