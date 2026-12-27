@@ -8,6 +8,12 @@ import {
 const LUM_W = 80;
 const LUM_H = 48;
 
+export interface HoveredBranchInfo {
+  familyId: string;
+  colorRgb: [number, number, number];
+  colorCss: string;
+}
+
 interface RingWordNode {
   id: string;
   targetAngle: number;
@@ -71,6 +77,10 @@ interface BranchCluster {
   gen1Growth: number; // 2+ words: compact starter shoot (0 -> 1)
   gen2Growth: number; // 3+ words: forked 2nd-gen extensions off starter tips (0 -> 1)
   gen3Growth: number; // 4+ words: tertiary outer twigs & inward hooks (0 -> 1)
+  /** Interactive hover glow [0..1] and gentle-touch damped spring physics */
+  hoverIntensity: number;
+  touchPos: number;
+  touchVel: number;
   color1: [number, number, number];
   color2: [number, number, number];
   swirlVelocity: number;
@@ -321,6 +331,11 @@ export class NebulaRenderer {
   private dissolveProgress = 0.0;
   private dissolveDuration = 1.55;
 
+  private pointerX: number | null = null;
+  private pointerY: number | null = null;
+  private hoveredFamilyId: string | null = null;
+  private onHoverBranchCallback?: (info: HoveredBranchInfo | null) => void;
+
   private onFrameCallback?: () => void;
 
   constructor(canvas: HTMLCanvasElement, onFrame?: () => void) {
@@ -351,6 +366,15 @@ export class NebulaRenderer {
     if (immediate) {
       this.currentCommitted = this.targetCommitted;
     }
+  }
+
+  public setOnHoverBranch(cb?: (info: HoveredBranchInfo | null) => void): void {
+    this.onHoverBranchCallback = cb;
+  }
+
+  public setPointerPosition(clientX: number | null, clientY: number | null): void {
+    this.pointerX = clientX;
+    this.pointerY = clientY;
   }
 
   /**
@@ -524,6 +548,9 @@ export class NebulaRenderer {
           gen1Growth: immediate ? 1 : 0.02,
           gen2Growth: immediate && count >= 3 ? 1 : 0,
           gen3Growth: immediate && count >= 4 ? 1 : 0,
+          hoverIntensity: 0,
+          touchPos: 0,
+          touchVel: 0,
           color1: root.color1,
           color2: root.color2,
           swirlVelocity: root.swirlVelocity,
@@ -553,6 +580,10 @@ export class NebulaRenderer {
     this.wordNodes = [];
     this.branches.clear();
     this.pulses = [];
+    if (this.hoveredFamilyId !== null) {
+      this.hoveredFamilyId = null;
+      this.onHoverBranchCallback?.(null);
+    }
     this.currentArcEnd = HEPTA_START_ANGLE;
     this.targetArcEnd = HEPTA_START_ANGLE;
     this.dissolving = false;
@@ -635,6 +666,73 @@ export class NebulaRenderer {
       }
     }
 
+    // Hit-test pointer against active branch knots & outward limb capsules
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const viewW = this.canvas.width / dpr;
+    const viewH = this.canvas.height / dpr;
+    const minDim = Math.min(viewW, viewH);
+    const cx = viewW * 0.5;
+    const cy = viewH * 0.5;
+    const baseR = minDim * (HEPTA_RING_RADIUS + 0.014);
+
+    let nextHoveredId: string | null = null;
+    let bestDist = Infinity;
+    let touchSign = 1;
+
+    if (this.pointerX !== null && this.pointerY !== null && !this.dissolving) {
+      const mx = this.pointerX;
+      const my = this.pointerY;
+
+      for (const [fid, br] of this.branches.entries()) {
+        if (br.releasing || br.gen1Growth < 0.15) continue;
+        const cosA = Math.cos(br.currentAngle);
+        const sinA = Math.sin(br.currentAngle);
+        const kx = cx + cosA * baseR;
+        const ky = cy + sinA * baseR;
+
+        // Branch capsule extends from knot outward along br.currentAngle
+        const reach =
+          minDim * (0.085 + br.gen2Growth * 0.095 + br.gen3Growth * 0.055);
+        const ex = kx + cosA * reach;
+        const ey = ky + sinA * reach;
+
+        const vx = ex - kx;
+        const vy = ey - ky;
+        const lenSq = Math.max(1, vx * vx + vy * vy);
+        const tProj = Math.max(0, Math.min(1, ((mx - kx) * vx + (my - ky) * vy) / lenSq));
+        const closestX = kx + vx * tProj;
+        const closestY = ky + vy * tProj;
+        const dist = Math.hypot(mx - closestX, my - closestY);
+        const hitThreshold = Math.max(40, minDim * (0.052 + br.gen2Growth * 0.025));
+
+        if (dist <= hitThreshold && dist < bestDist) {
+          bestDist = dist;
+          nextHoveredId = fid;
+          // Determine tangential side of cursor relative to branch so it sways gently away from touch
+          const cross = cosA * (my - ky) - sinA * (mx - kx);
+          touchSign = cross >= 0 ? -1 : 1;
+        }
+      }
+    }
+
+    if (nextHoveredId !== this.hoveredFamilyId) {
+      this.hoveredFamilyId = nextHoveredId;
+      if (nextHoveredId) {
+        const br = this.branches.get(nextHoveredId);
+        if (br) {
+          // Gentle-touch spring impulse on hover enter
+          br.touchVel += touchSign * 2.6;
+          this.onHoverBranchCallback?.({
+            familyId: br.familyId,
+            colorRgb: br.color1,
+            colorCss: `rgb(${br.color1[0]}, ${br.color1[1]}, ${br.color1[2]})`,
+          });
+        }
+      } else {
+        this.onHoverBranchCallback?.(null);
+      }
+    }
+
     for (const [fid, br] of this.branches.entries()) {
       const g1Target = br.releasing ? 0 : 1;
       const g2Target = br.releasing ? 0 : br.targetCount >= 3 ? 1 : 0;
@@ -644,6 +742,14 @@ export class NebulaRenderer {
       br.gen1Growth += (g1Target - br.gen1Growth) * (1 - Math.exp(-rate * dt));
       br.gen2Growth += (g2Target - br.gen2Growth) * (1 - Math.exp(-(rate * 0.85) * dt));
       br.gen3Growth += (g3Target - br.gen3Growth) * (1 - Math.exp(-(rate * 0.78) * dt));
+
+      // Smooth, gentle hover glow & damped spring touch sway
+      const hoverTarget = fid === this.hoveredFamilyId && !br.releasing ? 1 : 0;
+      br.hoverIntensity += (hoverTarget - br.hoverIntensity) * (1 - Math.exp(-2.8 * dt));
+
+      const springAccel = -14.0 * br.touchPos - 3.4 * br.touchVel;
+      br.touchVel += springAccel * dt;
+      br.touchPos += br.touchVel * dt;
 
       br.currentAngle +=
         (br.targetAngle - br.currentAngle) * (1 - Math.exp(-3.8 * dt));
@@ -866,9 +972,33 @@ export class NebulaRenderer {
       const knotR = ringRadiusAt(br.currentAngle);
       const kx = cx + Math.cos(br.currentAngle) * knotR;
       const ky = cy + Math.sin(br.currentAngle) * knotR;
+      const hover = br.hoverIntensity;
+
+      // Gentle luminous highlight aura behind the hovered branch
+      if (hover > 0.01) {
+        const auraReach = minDim * (0.065 + g2 * 0.055 + g3 * 0.03);
+        const ax = kx + Math.cos(br.currentAngle) * auraReach * 0.55;
+        const ay = ky + Math.sin(br.currentAngle) * auraReach * 0.55;
+        const auraR = (38 + g2 * 36 + g3 * 22) * unit;
+        const auraGrad = ctx.createRadialGradient(ax, ay, 4 * unit, ax, ay, auraR);
+        auraGrad.addColorStop(0, rgbStr(br.color1, 0.20 * hover * fadeOut));
+        auraGrad.addColorStop(0.55, rgbStr(br.color2, 0.08 * hover * fadeOut));
+        auraGrad.addColorStop(1, rgbStr(br.color2, 0));
+        ctx.fillStyle = auraGrad;
+        ctx.beginPath();
+        ctx.arc(ax, ay, auraR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Subtle glow on hovered branch strokes
+      ctx.save();
+      if (hover > 0.02) {
+        ctx.shadowColor = rgbStr(br.color1, 0.52 * hover * fadeOut);
+        ctx.shadowBlur = 14 * hover * unit;
+      }
 
       // 4a. Organic ink-splash knot pooling on the ring (starts compact at 2 words, swells richer at 3-4+ words)
-      const knotRadius = (5.5 + g1 * 3.8 + g2 * 3.6 + g3 * 2.4) * unit;
+      const knotRadius = (5.5 + g1 * 3.8 + g2 * 3.6 + g3 * 2.4 + hover * 1.4) * unit;
       ctx.beginPath();
       const knotVerts = 18;
       for (let v = 0; v <= knotVerts; v++) {
@@ -887,7 +1017,8 @@ export class NebulaRenderer {
         else ctx.lineTo(px, py);
       }
       ctx.closePath();
-      ctx.fillStyle = rgbStr(br.color1, 0.94 * fadeOut);
+      const knotCol = hover > 0.01 ? lerpRgb(br.color1, [255, 255, 255], 0.12 * hover) : br.color1;
+      ctx.fillStyle = rgbStr(knotCol, 0.94 * fadeOut);
       ctx.fill();
 
       const baseReach = minDim * 0.14;
@@ -943,10 +1074,13 @@ export class NebulaRenderer {
 
       const renderLimbTree = (limb: PrimaryLimbDef, limbGrowth: number, allowChildGens: boolean) => {
         if (limbGrowth <= 0.02) return;
-        const liveFlex = Math.sin(elapsed * 0.82 * br.swirlVelocity + limb.phase) * 0.12;
-        const dir = br.currentAngle + limb.angleOffset;
-        const col = limb.useSecondary ? br.color2 : br.color1;
-        const len = baseReach * limb.lengthFactor * limbGrowth;
+        // Combine ambient breathing sway + gentle-touch damped spring oscillation + delicate hover flutter
+        const touchSway = br.touchPos * 0.24 + Math.sin(elapsed * 2.4 + limb.phase) * 0.045 * hover;
+        const liveFlex = Math.sin(elapsed * 0.82 * br.swirlVelocity + limb.phase) * 0.12 + touchSway;
+        const dir = br.currentAngle + limb.angleOffset + br.touchPos * 0.07;
+        const baseCol = limb.useSecondary ? br.color2 : br.color1;
+        const col = hover > 0.01 ? lerpRgb(baseCol, [255, 255, 255], 0.14 * hover) : baseCol;
+        const len = baseReach * limb.lengthFactor * limbGrowth * (1 + hover * 0.04);
 
         // Draw Generation-1 limb (stays steady once grown!)
         const spine1 = drawCurvedInkStroke(
@@ -1040,10 +1174,12 @@ export class NebulaRenderer {
         const col = sp.useSecondary ? br.color2 : br.color1;
 
         ctx.beginPath();
-        ctx.arc(sx, sy, sp.radius * spGate * unit * fadeOut, 0, Math.PI * 2);
-        ctx.fillStyle = rgbStr(col, 0.84 * spGate * fadeOut);
+        ctx.arc(sx, sy, sp.radius * spGate * (1 + hover * 0.18) * unit * fadeOut, 0, Math.PI * 2);
+        ctx.fillStyle = rgbStr(col, (0.84 + 0.12 * hover) * spGate * fadeOut);
         ctx.fill();
       }
+
+      ctx.restore();
     }
 
     // 5. BRANCH SPROUT HIGHLIGHT PULSES (crisp expanding luminous ring + area glow synced with the ding!)

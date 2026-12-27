@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveDrawer } from './components/ArchiveDrawer';
 import { DissolveParticleSystem, type GlyphSnapshot } from './engine/dissolveParticles';
-import { NebulaRenderer } from './engine/nebulaRenderer';
+import { lookupLexiconFamily, PHRASE_FAMILIES } from './engine/lexicon';
+import { NebulaRenderer, type HoveredBranchInfo } from './engine/nebulaRenderer';
 import { extractHaikuVisualState } from './engine/semantics';
 import { playBranchDing } from './engine/sound';
 import {
@@ -52,6 +53,58 @@ interface CachedGlyphMetric {
   isMeta?: boolean;
 }
 
+interface HighlightSegment {
+  text: string;
+  familyId: string | null;
+  isSpace: boolean;
+}
+
+/**
+ * Splits a poem line into whitespace & word/phrase segments tagged with each word's
+ * semantic familyId so hovering a branch highlights the exact responsible words.
+ */
+function segmentLineForHighlight(line: string): HighlightSegment[] {
+  if (!line) return [];
+  const rawParts = line.split(/(\s+)/).filter((part) => part.length > 0);
+  const result: HighlightSegment[] = [];
+
+  let i = 0;
+  while (i < rawParts.length) {
+    const part = rawParts[i];
+    if (/^\s+$/.test(part)) {
+      result.push({ text: part, familyId: null, isSpace: true });
+      i += 1;
+      continue;
+    }
+
+    // Look ahead for a 2-word phrase match (e.g., "night sky")
+    if (i + 2 < rawParts.length && /^\s+$/.test(rawParts[i + 1])) {
+      const w1 = part.toLowerCase().replace(/^[^a-z0-9']+|[^a-z0-9']+$/g, '');
+      const w2 = rawParts[i + 2].toLowerCase().replace(/^[^a-z0-9']+|[^a-z0-9']+$/g, '');
+      const pair = `${w1} ${w2}`;
+      if (PHRASE_FAMILIES[pair]) {
+        result.push({
+          text: `${part}${rawParts[i + 1]}${rawParts[i + 2]}`,
+          familyId: PHRASE_FAMILIES[pair],
+          isSpace: false,
+        });
+        i += 3;
+        continue;
+      }
+    }
+
+    const lookup = lookupLexiconFamily(part);
+    result.push({
+      text: part,
+      familyId: lookup.isConnector ? null : lookup.familyId,
+      isSpace: false,
+    });
+    i += 1;
+  }
+
+  return result;
+}
+
 export const App: React.FC = () => {
   const [lines, setLines] = useState<HaikuLines>(['', '', '']);
   const [mode, setMode] = useState<AppMode>('drafting');
@@ -65,6 +118,7 @@ export const App: React.FC = () => {
   const [savedPoems, setSavedPoems] = useState<SavedHaiku[]>(() => loadSavedHaikus());
   const [isArchiveOpen, setIsArchiveOpen] = useState<boolean>(false);
   const [isDissolving, setIsDissolving] = useState<boolean>(false);
+  const [hoveredBranch, setHoveredBranch] = useState<HoveredBranchInfo | null>(null);
 
   // Canvas & engine refs
   const nebulaCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -168,82 +222,19 @@ export const App: React.FC = () => {
   }, []);
 
   /**
-   * Per-frame adaptive typography contrast updater (zero React re-renders).
-   * Samples live background luminance behind each engraved character and smoothly
-   * shifts ink between muted warm charcoal (#28282E) and soft luminous alabaster (#FAF9F5).
+   * Per-frame chrome contrast updater (poem glyphs live in the pure white center sanctuary
+   * and transition smoothly via CSS without per-frame DOM style clobbering).
    */
   const updateAdaptiveContrast = useCallback(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
 
-    // 1. Update engraved poem glyphs & date stamp per-character
-    if (modeRef.current === 'engraved' && !isDissolvingRef.current) {
-      const metrics = cachedGlyphMetricsRef.current;
-      for (let i = 0; i < metrics.length; i++) {
-        const m = metrics[i];
-        // 5-tap neighborhood kernel across glyph bbox for stable luminance estimation
-        const lCenter = renderer.sampleLuminanceAt(m.nx, m.ny);
-        const lLeft = renderer.sampleLuminanceAt(m.nx - 0.01, m.ny);
-        const lRight = renderer.sampleLuminanceAt(m.nx + 0.01, m.ny);
-        const lUp = renderer.sampleLuminanceAt(m.nx, m.ny - 0.012);
-        const lDown = renderer.sampleLuminanceAt(m.nx, m.ny + 0.012);
-        const linearLum =
-          lCenter * 0.4 + (lLeft + lRight + lUp + lDown) * 0.15;
-
-        // Perceptual lightness (gamma ~2.2) places equal WCAG contrast crossover right at 0.50
-        const targetPerceptual = Math.pow(Math.max(0, Math.min(1, linearLum)), 1 / 2.2);
-        m.smoothedPerceptualLum += (targetPerceptual - m.smoothedPerceptualLum) * 0.16;
-
-        // Hysteresis prevents rapid toggling AND avoids lingering in unreadable 50% mid-grey!
-        // CSS transition smoothly glides between the two high-contrast perceptual poles.
-        if (!m.onDarkBg && m.smoothedPerceptualLum < 0.49) {
-          m.onDarkBg = true;
-        } else if (m.onDarkBg && m.smoothedPerceptualLum > 0.55) {
-          m.onDarkBg = false;
-        }
-
-        if (m.onDarkBg) {
-          // Luminous warm alabaster over dark/mid-dark nebula swirls
-          const depth = smoothstep(0.55, 0.18, m.smoothedPerceptualLum);
-          const base = m.isMeta ? [228, 227, 222] : [242, 241, 237];
-          const peak = m.isMeta ? [244, 243, 239] : [253, 252, 249];
-          const r = Math.round(base[0] + (peak[0] - base[0]) * depth);
-          const g = Math.round(base[1] + (peak[1] - base[1]) * depth);
-          const b = Math.round(base[2] + (peak[2] - base[2]) * depth);
-          m.el.style.color = `rgb(${r}, ${g}, ${b})`;
-
-          // Stronger protective dark cushion halo when close to gradient boundary
-          const edgeProximity = 1 - depth * 0.45;
-          const halo1 = (0.58 * edgeProximity * (m.isMeta ? 0.75 : 1)).toFixed(3);
-          const halo2 = (0.38 * edgeProximity * (m.isMeta ? 0.75 : 1)).toFixed(3);
-          m.el.style.textShadow = `0 1px 5px rgba(8, 10, 26, ${halo1}), 0 0 16px rgba(8, 10, 26, ${halo2})`;
-        } else {
-          // Deep warm charcoal ink over bright/pastel nebula regions
-          const brightness = smoothstep(0.49, 0.88, m.smoothedPerceptualLum);
-          const edgeInk = m.isMeta ? [64, 64, 74] : [28, 28, 34];
-          const openInk = m.isMeta ? [92, 92, 102] : [42, 42, 48];
-          const r = Math.round(edgeInk[0] + (openInk[0] - edgeInk[0]) * brightness);
-          const g = Math.round(edgeInk[1] + (openInk[1] - edgeInk[1]) * brightness);
-          const b = Math.round(edgeInk[2] + (openInk[2] - edgeInk[2]) * brightness);
-          m.el.style.color = `rgb(${r}, ${g}, ${b})`;
-
-          // Protective soft luminous cushion halo when background dips below pure white
-          const veil = (1 - brightness) * (m.isMeta ? 0.55 : 0.72);
-          m.el.style.textShadow =
-            veil > 0.05
-              ? `0 1px 5px rgba(255, 255, 255, ${veil.toFixed(3)}), 0 0 14px rgba(255, 255, 255, ${(veil * 0.75).toFixed(3)})`
-              : 'none';
-        }
-      }
-    }
-
-    // 2. Adapt floating corner/bottom chrome gently whenever nebula clouds reach them
+    // Adapt floating corner/bottom chrome gently whenever ink branches reach near them
     const vw = Math.max(1, window.innerWidth);
     const vh = Math.max(1, window.innerHeight);
     for (let idx = 0; idx < chromeButtonsRef.current.length; idx++) {
       const btn = chromeButtonsRef.current[idx];
       if (!btn) continue;
-      // Bottom Dissolve button sits inside white safe-zone during drafting, so only adapt it in engraved mode
       if (idx === 2 && modeRef.current !== 'engraved') {
         btn.style.color = '';
         btn.style.borderColor = '';
@@ -260,7 +251,6 @@ export const App: React.FC = () => {
       const next = prev + (perc - prev) * 0.12;
       chromeSmoothedLumRef.current[idx] = next;
 
-      // On pure white canvas (perc > 0.96), keep top-left branding ultra-minimal without heavy border
       if (idx === 0 && next > 0.95 && modeRef.current === 'drafting') {
         btn.style.color = 'rgba(155, 155, 162, 0.85)';
         btn.style.borderColor = 'transparent';
@@ -280,13 +270,16 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Initialize WebGL NebulaRenderer & DissolveParticleSystem
+  // Initialize Arrival Ink Renderer & DissolveParticleSystem
   useEffect(() => {
     const nebulaCanvas = nebulaCanvasRef.current;
     const particleCanvas = particleCanvasRef.current;
     if (!nebulaCanvas || !particleCanvas) return;
 
     const renderer = new NebulaRenderer(nebulaCanvas, updateAdaptiveContrast);
+    renderer.setOnHoverBranch((info) => {
+      setHoveredBranch(info);
+    });
     const particles = new DissolveParticleSystem(particleCanvas);
     rendererRef.current = renderer;
     particleSystemRef.current = particles;
@@ -306,6 +299,27 @@ export const App: React.FC = () => {
       particles.stop();
     };
   }, [updateAdaptiveContrast, refreshGlyphRectCache]);
+
+  // Forward global pointer coordinates to renderer for branch hover detection
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      if (isArchiveOpen || isDissolving) {
+        rendererRef.current?.setPointerPosition(null, null);
+        return;
+      }
+      rendererRef.current?.setPointerPosition(e.clientX, e.clientY);
+    };
+    const handlePointerLeave = () => {
+      rendererRef.current?.setPointerPosition(null, null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    document.addEventListener('mouseleave', handlePointerLeave);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('mouseleave', handlePointerLeave);
+    };
+  }, [isArchiveOpen, isDissolving]);
 
   // Sync procedural seeds to WebGL renderer and signal new/expanded category branches with ding + visual highlight
   useEffect(() => {
@@ -555,7 +569,7 @@ export const App: React.FC = () => {
             width: Math.max(6, w),
             height: fontSizePx * 1.25,
             font,
-            color: computed.color || '#2D2D2D',
+            color: '#2D2D2D',
           });
         }
         cursorX += w + letterSpacingPx;
@@ -579,6 +593,7 @@ export const App: React.FC = () => {
     }
 
     const glyphs = captureVisibleGlyphSnapshots();
+    setHoveredBranch(null);
     setIsDissolving(true);
 
     const dissolveSeconds = 1.55;
@@ -620,8 +635,31 @@ export const App: React.FC = () => {
     [engravedTimestamp],
   );
 
+  const lineSegments = useMemo(
+    () => lines.map((line) => segmentLineForHighlight(line)),
+    [lines],
+  );
+
+  const buildWordHighlightStyle = (isHighlighted: boolean): React.CSSProperties => {
+    if (!isHighlighted || !hoveredBranch) {
+      return {
+        color: '#2D2D2D',
+        textShadow: '0 0 0 rgba(0, 0, 0, 0)',
+      };
+    }
+    const [r, g, b] = hoveredBranch.colorRgb;
+    return {
+      color: hoveredBranch.colorCss,
+      textShadow: `0 0 11px rgba(${r}, ${g}, ${b}, 0.44), 0 0 24px rgba(${r}, ${g}, ${b}, 0.22)`,
+    };
+  };
+
   return (
-    <div className="relative w-full h-full overflow-hidden select-none bg-white">
+    <div
+      className={`relative w-full h-full overflow-hidden select-none bg-white ${
+        hoveredBranch ? 'cursor-pointer' : ''
+      }`}
+    >
       {/* Layer 0: 60fps WebGL Domain-Warped Nebula Canvas */}
       <canvas
         ref={nebulaCanvasRef}
@@ -678,6 +716,33 @@ export const App: React.FC = () => {
                     key={idx}
                     className="relative w-full max-w-xl flex items-center justify-center group"
                   >
+                    {/* Always-mounted pixel-aligned text layer so hovering branches never swaps or flickers */}
+                    {lines[idx] && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 flex items-center justify-center font-poetic text-[22px] sm:text-[27px] leading-snug tracking-[0.015em] py-1 pr-12 pl-12 whitespace-pre overflow-hidden"
+                      >
+                        <span>
+                          {lineSegments[idx].map((seg, sIdx) => {
+                            const isHighlighted =
+                              hoveredBranch !== null &&
+                              !seg.isSpace &&
+                              seg.familyId === hoveredBranch.familyId;
+                            return (
+                              <span
+                                key={sIdx}
+                                data-word-highlighted={isHighlighted ? 'true' : undefined}
+                                style={buildWordHighlightStyle(isHighlighted)}
+                                className="transition-[color,text-shadow] duration-700 ease-in-out"
+                              >
+                                {seg.text}
+                              </span>
+                            );
+                          })}
+                        </span>
+                      </div>
+                    )}
+
                     <input
                       ref={(el) => {
                         inputRefs.current[idx] = el;
@@ -692,7 +757,7 @@ export const App: React.FC = () => {
                       autoComplete="off"
                       autoCorrect="off"
                       aria-label={`Haiku line ${idx + 1} (${HAIKU_TARGETS[idx]} syllables)`}
-                      className="w-full bg-transparent text-center font-poetic text-[22px] sm:text-[27px] leading-snug tracking-[0.015em] text-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 pr-12 pl-12 transition-colors"
+                      className="relative w-full bg-transparent text-center font-poetic text-[22px] sm:text-[27px] leading-snug tracking-[0.015em] text-transparent caret-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 pr-12 pl-12"
                     />
 
                     {/* Subtle low-contrast syllable counter beside each line */}
@@ -727,34 +792,61 @@ export const App: React.FC = () => {
               className="w-full flex flex-col items-center select-text"
             >
               <div className="flex flex-col items-center space-y-4 sm:space-y-5 text-center">
-                {lines.map((line, lineIdx) => (
-                  <p
-                    key={lineIdx}
-                    className="font-poetic text-[21px] sm:text-[25px] leading-snug tracking-[0.015em] min-h-[1.35em]"
-                  >
-                    {Array.from(line).map((ch, charIdx) => {
-                      const key = `g-${lineIdx}-${charIdx}`;
-                      if (ch === ' ') {
+                {lines.map((_, lineIdx) => {
+                  let runningCharIdx = 0;
+                  return (
+                    <p
+                      key={lineIdx}
+                      className="font-poetic text-[21px] sm:text-[25px] leading-snug tracking-[0.015em] min-h-[1.35em]"
+                    >
+                      {lineSegments[lineIdx].map((seg, segIdx) => {
+                        if (seg.isSpace) {
+                          runningCharIdx += seg.text.length;
+                          return (
+                            <span key={`sp-${lineIdx}-${segIdx}`} className="inline-block w-[0.28em]">
+                              {' '}
+                            </span>
+                          );
+                        }
+                        const isHighlighted =
+                          hoveredBranch !== null && seg.familyId === hoveredBranch.familyId;
+                        const hlStyle = buildWordHighlightStyle(isHighlighted);
+
                         return (
-                          <span key={key} className="inline-block w-[0.28em]">
-                            {' '}
+                          <span
+                            key={`w-${lineIdx}-${segIdx}`}
+                            data-word-highlighted={isHighlighted ? 'true' : undefined}
+                            className="inline-block"
+                          >
+                            {Array.from(seg.text).map((ch) => {
+                              const charIdx = runningCharIdx++;
+                              const key = `g-${lineIdx}-${charIdx}`;
+                              if (ch === ' ') {
+                                return (
+                                  <span key={key} className="inline-block w-[0.28em]">
+                                    {' '}
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span
+                                  key={key}
+                                  ref={registerGlyphRef(key)}
+                                  data-glyph="true"
+                                  data-highlighted={isHighlighted ? 'true' : 'false'}
+                                  className="inline-block transition-[color,text-shadow] duration-700 ease-in-out"
+                                  style={hlStyle}
+                                >
+                                  {ch}
+                                </span>
+                              );
+                            })}
                           </span>
                         );
-                      }
-                      return (
-                        <span
-                          key={key}
-                          ref={registerGlyphRef(key)}
-                          data-glyph="true"
-                          className="inline-block transition-[color,text-shadow] duration-300 ease-out"
-                          style={{ color: '#28282E' }}
-                        >
-                          {ch}
-                        </span>
-                      );
-                    })}
-                  </p>
-                ))}
+                      })}
+                    </p>
+                  );
+                })}
               </div>
 
               {/* Minimal date stamp beneath engraved haiku */}
