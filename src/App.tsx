@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveDrawer } from './components/ArchiveDrawer';
 import { DissolveParticleSystem, type GlyphSnapshot } from './engine/dissolveParticles';
-import { lookupLexiconFamily, PHRASE_FAMILIES } from './engine/lexicon';
+import { lookupLexiconFamily, PHRASE_FAMILIES, type ConceptualFamilyId } from './engine/lexicon';
 import { NebulaRenderer, type HoveredBranchInfo } from './engine/nebulaRenderer';
 import { extractHaikuVisualState } from './engine/semantics';
-import { playBranchDing } from './engine/sound';
+import { playBranchDing, playPreserveSequence, PRESERVE_STEP_MS } from './engine/sound';
 import {
   deleteHaikuFromArchive,
   loadSavedHaikus,
@@ -465,6 +465,25 @@ export const App: React.FC = () => {
 
     rendererRef.current?.syncSeeds(fullVisual.seeds);
     rendererRef.current?.setSafeZone(false);
+
+    // Collect ordered unique categories (preferring active branches clockwise; fallback to poem categories)
+    const orderedCategories: ConceptualFamilyId[] =
+      fullVisual.branches.length > 0
+        ? [...fullVisual.branches]
+            .sort((a, b) => a.rootAngle - b.rootAngle)
+            .map((b) => b.familyId)
+        : Array.from(
+            new Set(
+              fullVisual.profiles
+                .filter((p) => p.category !== 'function')
+                .map((p) => p.familyId),
+            ),
+          );
+
+    if (orderedCategories.length > 0) {
+      playPreserveSequence(orderedCategories);
+      rendererRef.current?.triggerPreserveCeremony(orderedCategories, PRESERVE_STEP_MS);
+    }
   };
 
   /**
@@ -684,11 +703,11 @@ export const App: React.FC = () => {
           }}
           type="button"
           onClick={() => setIsArchiveOpen(true)}
-          aria-label="Open Gradient Stories archive"
+          aria-label="Open Living Branches archive"
           className="pointer-events-auto group flex items-center gap-2.5 px-3.5 py-1.5 rounded-full text-xs tracking-[0.12em] uppercase text-neutral-600 bg-white/55 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
         >
           <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-indigo-900 via-amber-400 to-cyan-400 opacity-80 group-hover:scale-110 transition-transform" />
-          <span>Stories</span>
+          <span>Living Branches</span>
           {savedPoems.length > 0 && (
             <span className="font-mono-num text-[10px] opacity-65">
               {savedPoems.length}
@@ -901,7 +920,7 @@ export const App: React.FC = () => {
                     className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-ready-dot"
                   />
                 )}
-                <span>Commit</span>
+                <span>Preserve</span>
               </button>
             )}
 

@@ -1,18 +1,87 @@
 import type { ConceptualFamilyId } from './lexicon';
 
+interface CategoryHumMotif {
+  /** Low-register melodic note sequence in Hz (all in warm C2–B3 hum spectrum) */
+  notes: number[];
+  /** Soft harmonic drone ratio beneath the melody (e.g. 0.5 octave below or 1.5 soft fifth) */
+  droneRatio: number;
+  /** Low-pass filter cutoff (Hz) shaping the timbre from deep velvet to airy hum */
+  cutoffHz: number;
+  /** Primary oscillator waveform */
+  wave: OscillatorType;
+  /** Spacing between melodic notes in seconds */
+  noteStepSec: number;
+}
+
 /**
- * Warm, low-register pentatonic root frequencies (Hz, C3–C4 range)
- * for a gentle, meditative ambient hum rather than a sharp high ding.
+ * 8 distinct, warm low-register melodic hum motifs tailored to each category's character.
+ * Every voice stays strictly in the soothing low-hum spectrum (low-passed <= 420 Hz).
  */
-const FAMILY_HUM_FREQUENCIES: Record<ConceptualFamilyId, number> = {
-  cosmos: 130.81, // C3 — deep nocturnal cello hum
-  stone: 146.83, // D3 — warm earthen hum
-  water: 164.81, // E3 — smooth flowing hum
-  nature: 174.61, // F3 — grounded organic hum
-  emotion: 196.0, // G3 — warm resonant fifth
-  light: 220.0, // A3 — soft golden hum
-  air: 246.94, // B3 — gentle airy hum
-  frost: 261.63, // C4 — soft crystal hum
+const CATEGORY_MOTIFS: Record<ConceptualFamilyId, CategoryHumMotif> = {
+  // Deep nocturnal cello sigh (C3 -> B2 -> G2)
+  cosmos: {
+    notes: [130.81, 123.47, 98.0],
+    droneRatio: 0.5, // deep C2 sub-hum
+    cutoffHz: 260,
+    wave: 'sine',
+    noteStepSec: 0.24,
+  },
+  // Smooth flowing wave (D3 -> E3 -> A2)
+  water: {
+    notes: [146.83, 164.81, 110.0],
+    droneRatio: 0.75, // warm fourth below
+    cutoffHz: 320,
+    wave: 'sine',
+    noteStepSec: 0.2,
+  },
+  // Warm sunlit golden swell (E3 -> F#3 -> A3)
+  light: {
+    notes: [164.81, 185.0, 220.0],
+    droneRatio: 0.5,
+    cutoffHz: 390,
+    wave: 'triangle',
+    noteStepSec: 0.19,
+  },
+  // Grounded organic wooden step (F2 -> G2 -> A2)
+  nature: {
+    notes: [130.81, 146.83, 164.81],
+    droneRatio: 0.667, // warm fifth below
+    cutoffHz: 310,
+    wave: 'triangle',
+    noteStepSec: 0.22,
+  },
+  // Tender wistful heart sigh (G2 -> Bb2 -> A2)
+  emotion: {
+    notes: [146.83, 174.61, 164.81],
+    droneRatio: 0.5,
+    cutoffHz: 300,
+    wave: 'sine',
+    noteStepSec: 0.25,
+  },
+  // Deep ancient resonant stone (A2 -> E2 -> A2)
+  stone: {
+    notes: [110.0, 82.41, 110.0],
+    droneRatio: 0.5,
+    cutoffHz: 230,
+    wave: 'triangle',
+    noteStepSec: 0.26,
+  },
+  // Soft airy floating suspension (A2 -> B2 -> D3)
+  air: {
+    notes: [174.61, 196.0, 220.0],
+    droneRatio: 0.75,
+    cutoffHz: 360,
+    wave: 'sine',
+    noteStepSec: 0.21,
+  },
+  // Calm cool winter glass fourth (C3 -> D3 -> G2)
+  frost: {
+    notes: [196.0, 220.0, 146.83],
+    droneRatio: 0.5,
+    cutoffHz: 380,
+    wave: 'sine',
+    noteStepSec: 0.2,
+  },
 };
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -33,56 +102,120 @@ function getAudioContext(): AudioContext | null {
 }
 
 /**
- * Plays a soft, warm low-register ambient hum chord (fundamental + gentle fifth through a low-pass filter)
- * whenever a word creates or extends an outward category branch.
+ * Schedules a single category's soft, melodic low-register hum starting at `startTime`.
+ */
+function scheduleCategoryHum(
+  ctx: AudioContext,
+  familyId: ConceptualFamilyId,
+  startTime: number,
+  options: {
+    noteCount?: number;
+    pitchScale?: number;
+    gainScale?: number;
+    sustainTailSec?: number;
+  } = {},
+): void {
+  const motif = CATEGORY_MOTIFS[familyId] ?? CATEGORY_MOTIFS.water;
+  const {
+    noteCount = 2,
+    pitchScale = 1.0,
+    gainScale = 1.0,
+    sustainTailSec = 1.45,
+  } = options;
+
+  const activeNotes = motif.notes.slice(0, Math.max(1, Math.min(motif.notes.length, noteCount)));
+
+  // Velvet low-pass filter keeps all voices warm, rounded, and strictly in the low-hum spectrum
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(motif.cutoffHz, startTime);
+  filter.Q.setValueAtTime(0.65, startTime);
+  filter.connect(ctx.destination);
+
+  const totalMelodyDur = (activeNotes.length - 1) * motif.noteStepSec + sustainTailSec;
+
+  // 1. Warm legato melodic hum voice (smoothly glides across the category's 2–3 motif notes)
+  const melGain = ctx.createGain();
+  melGain.gain.setValueAtTime(0.0001, startTime);
+  melGain.gain.linearRampToValueAtTime(0.056 * gainScale, startTime + 0.18);
+  melGain.gain.setValueAtTime(0.05 * gainScale, startTime + (activeNotes.length - 1) * motif.noteStepSec + 0.22);
+  melGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur);
+  melGain.connect(filter);
+
+  const melOsc = ctx.createOscillator();
+  melOsc.type = motif.wave;
+  melOsc.frequency.setValueAtTime(activeNotes[0] * pitchScale, startTime);
+
+  for (let i = 1; i < activeNotes.length; i++) {
+    const tNote = startTime + i * motif.noteStepSec;
+    // Gentle portamento glide between notes for a singing human/cello hum feel
+    melOsc.frequency.linearRampToValueAtTime(activeNotes[i] * pitchScale, tNote + 0.08);
+  }
+  melOsc.connect(melGain);
+
+  // 2. Soft low grounding drone beneath the motif
+  const droneGain = ctx.createGain();
+  droneGain.gain.setValueAtTime(0.0001, startTime);
+  droneGain.gain.linearRampToValueAtTime(0.03 * gainScale, startTime + 0.26);
+  droneGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur + 0.15);
+  droneGain.connect(filter);
+
+  const droneOsc = ctx.createOscillator();
+  droneOsc.type = 'sine';
+  droneOsc.frequency.setValueAtTime(activeNotes[0] * motif.droneRatio * pitchScale, startTime);
+  droneOsc.connect(droneGain);
+
+  melOsc.start(startTime);
+  droneOsc.start(startTime);
+  melOsc.stop(startTime + totalMelodyDur + 0.08);
+  droneOsc.stop(startTime + totalMelodyDur + 0.2);
+}
+
+/**
+ * Plays a category's signature melodic low hum when a word creates or extends a branch.
+ * - 2 words: 2-note soft melodic hum
+ * - 3+ words: full 3-note melodic phrase
  */
 export function playBranchDing(familyId: ConceptualFamilyId, occurrenceCount = 2): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
+    scheduleCategoryHum(ctx, familyId, ctx.currentTime, {
+      noteCount: occurrenceCount >= 3 ? 3 : 2,
+      pitchScale: 1.0,
+      gainScale: 1.0,
+      sustainTailSec: 1.4,
+    });
+  } catch {
+    // Gracefully ignore audio restrictions in headless/muted environments
+  }
+}
 
-    const now = ctx.currentTime;
-    const baseFreq = FAMILY_HUM_FREQUENCIES[familyId] ?? 164.81;
-    // On 3rd+ word extension, add a warm subtle harmonic interval instead of sharp pitch jump
-    const fifthRatio = occurrenceCount >= 3 ? 1.498 : 1.004;
+export const PRESERVE_STEP_MS = 680;
 
-    // Warm low-pass filter removes any harshness so it feels like a velvet hum
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(340, now);
-    filter.Q.setValueAtTime(0.7, now);
-    filter.connect(ctx.destination);
+/**
+ * Plays a serene, lower-register melodic sequence of all categories present in the poem
+ * one after the other when the user clicks Preserve.
+ */
+export function playPreserveSequence(familyIds: ConceptualFamilyId[]): void {
+  if (!familyIds || familyIds.length === 0) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
 
-    // Slow, gentle breathing envelope (240ms fade-in, 1.9s soft fade-out)
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(0.0001, now);
-    masterGain.gain.linearRampToValueAtTime(0.068, now + 0.24);
-    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.15);
-    masterGain.connect(filter);
+    const baseTime = ctx.currentTime + 0.04;
+    const stepSec = PRESERVE_STEP_MS / 1000;
 
-    // Warm low fundamental sine hum
-    const osc1 = ctx.createOscillator();
-    osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(baseFreq, now);
-    osc1.connect(masterGain);
-
-    // Soft companion harmonic voice (gentle unison warmth on Gen 1, warm fifth on Gen 2+)
-    const companionGain = ctx.createGain();
-    companionGain.gain.setValueAtTime(0.0001, now);
-    companionGain.gain.linearRampToValueAtTime(0.032, now + 0.34);
-    companionGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.05);
-    companionGain.connect(filter);
-
-    const osc2 = ctx.createOscillator();
-    osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(baseFreq * fifthRatio, now);
-    osc2.connect(companionGain);
-
-    osc1.start(now);
-    osc2.start(now);
-
-    osc1.stop(now + 2.25);
-    osc2.stop(now + 2.15);
+    familyIds.forEach((fid, idx) => {
+      const isLast = idx === familyIds.length - 1;
+      scheduleCategoryHum(ctx, fid, baseTime + idx * stepSec, {
+        noteCount: isLast ? 3 : 2,
+        // Slightly lower register (0.88x) for a warm, grounded ceremonial preserve hum
+        pitchScale: 0.88,
+        gainScale: isLast ? 1.05 : 0.92,
+        sustainTailSec: isLast ? 2.1 : 1.15,
+      });
+    });
   } catch {
     // Gracefully ignore audio restrictions in headless/muted environments
   }

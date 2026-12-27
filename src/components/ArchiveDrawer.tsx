@@ -68,7 +68,7 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
 
       {/* Slide-over drawer */}
       <aside
-        aria-label="Gradient Stories Archive"
+        aria-label="Living Branches Archive"
         aria-hidden={!isOpen}
         className={`fixed top-0 right-0 z-50 h-full w-full max-w-sm bg-white/92 backdrop-blur-xl border-l border-neutral-900/8 shadow-2xl shadow-neutral-950/8 flex flex-col transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isOpen ? 'translate-x-0' : 'translate-x-full'
@@ -77,10 +77,10 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
         <div className="flex items-center justify-between px-7 pt-7 pb-5 border-b border-neutral-900/6">
           <div>
             <h2 className="text-xs uppercase tracking-[0.22em] text-neutral-800 font-medium">
-              Gradient Stories
+              Living Branches
             </h2>
             <p className="text-[11px] text-neutral-400 mt-1">
-              {poems.length} {poems.length === 1 ? 'engraved haiku' : 'engraved haikus'}
+              {poems.length} {poems.length === 1 ? 'preserved haiku' : 'preserved haikus'}
             </p>
           </div>
           <button
@@ -100,10 +100,10 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
             <div className="h-56 flex flex-col items-center justify-center text-center px-6">
               <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-indigo-950/15 via-amber-300/25 to-sky-300/25 mb-3.5" />
               <p className="font-poetic italic text-sm text-neutral-500">
-                No engraved poems yet.
+                No preserved poems yet.
               </p>
               <p className="text-xs text-neutral-400 mt-1.5 leading-relaxed">
-                Commit a haiku to preserve its words and nebula palette here.
+                Preserve a haiku to keep its words and living branches here.
               </p>
             </div>
           ) : (

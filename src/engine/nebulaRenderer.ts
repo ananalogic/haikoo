@@ -327,6 +327,15 @@ export class NebulaRenderer {
   private targetCommitted = 0.0;
   private currentCommitted = 0.0;
 
+  // Preserve ceremonial animation: gentle ring breathing wave + sequential branch touches
+  private preserveElapsed = -1;
+  private preserveDuration = 2.0;
+  private scheduledBranchTouches: Array<{
+    familyId: string;
+    triggerAt: number;
+    fired: boolean;
+  }> = [];
+
   private dissolving = false;
   private dissolveProgress = 0.0;
   private dissolveDuration = 1.55;
@@ -375,6 +384,21 @@ export class NebulaRenderer {
   public setPointerPosition(clientX: number | null, clientY: number | null): void {
     this.pointerX = clientX;
     this.pointerY = clientY;
+  }
+
+  /**
+   * Triggers a gentle ceremonial ring swell + sequential branch touch sway & highlight
+   * synchronized with the Preserve low-hum category melody.
+   */
+  public triggerPreserveCeremony(orderedFamilyIds: string[], stepMs = 680): void {
+    const stepSec = stepMs / 1000;
+    this.preserveElapsed = 0;
+    this.preserveDuration = Math.max(1.8, orderedFamilyIds.length * stepSec + 1.1);
+    this.scheduledBranchTouches = orderedFamilyIds.map((familyId, idx) => ({
+      familyId,
+      triggerAt: 0.06 + idx * stepSec,
+      fired: false,
+    }));
   }
 
   /**
@@ -655,6 +679,33 @@ export class NebulaRenderer {
       this.dissolveProgress = Math.min(1.0, this.dissolveProgress + dt / this.dissolveDuration);
     }
 
+    // Advance Preserve ceremonial wave & fire sequential gentle branch sways in sync with the melody
+    if (this.preserveElapsed >= 0) {
+      this.preserveElapsed += dt;
+      for (const item of this.scheduledBranchTouches) {
+        if (!item.fired && this.preserveElapsed >= item.triggerAt) {
+          item.fired = true;
+          const br = this.branches.get(item.familyId);
+          if (br && !br.releasing) {
+            br.touchVel += 2.1;
+            br.hoverIntensity = Math.max(br.hoverIntensity, 0.82);
+            this.pulses.push({
+              angle: br.currentAngle,
+              radialOffset: 0.08,
+              age: 0,
+              duration: 1.25,
+              color: br.color1,
+            });
+            if (this.pulses.length > 6) this.pulses.shift();
+          }
+        }
+      }
+      if (this.preserveElapsed >= this.preserveDuration) {
+        this.preserveElapsed = -1;
+        this.scheduledBranchTouches = [];
+      }
+    }
+
     for (let i = this.wordNodes.length - 1; i >= 0; i--) {
       const n = this.wordNodes[i];
       n.currentStrength +=
@@ -806,13 +857,28 @@ export class NebulaRenderer {
     const fadeOut = 1 - this.dissolveProgress;
     const dissolveExpand = this.dissolveProgress * this.dissolveProgress * minDim * 0.16;
 
-    // Continuous living organic wave along the ink ring (Arrival liquid-ink suspended in air)
+    // Continuous living organic wave along the ink ring + gentle ceremonial Preserve swell
+    const preserveProgress =
+      this.preserveElapsed >= 0
+        ? Math.min(1, this.preserveElapsed / Math.max(0.1, this.preserveDuration))
+        : 0;
+    const preserveBreath =
+      this.preserveElapsed >= 0 ? Math.sin(preserveProgress * Math.PI) : 0;
+    const preserveWaveAngle =
+      HEPTA_START_ANGLE + preserveProgress * (HEPTA_END_ANGLE - HEPTA_START_ANGLE);
+
     const ringRadiusAt = (angle: number, strandOffset = 0): number => {
       const organicWave =
         Math.sin(angle * 3.0 + elapsed * 0.48) * (4.2 * unit) +
         Math.cos(angle * 5.0 - elapsed * 0.36) * (2.5 * unit) +
         Math.sin(angle * 9.0 + elapsed * 0.65) * (1.2 * unit);
-      return baseR + organicWave + strandOffset + dissolveExpand;
+      let preserveRipple = 0;
+      if (preserveBreath > 0.001) {
+        const angDist = Math.abs(angle - preserveWaveAngle);
+        const crest = Math.exp(-(angDist * angDist) / 0.28);
+        preserveRipple = (5.2 * preserveBreath + 6.5 * crest * preserveBreath) * unit;
+      }
+      return baseR + organicWave + preserveRipple + strandOffset + dissolveExpand;
     };
 
     // Sample smoothly blended semantic color at any clockwise angle along the ring
