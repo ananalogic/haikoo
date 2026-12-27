@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-poetic: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #ffffff;
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+.font-poetic {
+  font-family: var(--font-poetic);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbar for Gradient Stories drawer */
+.stories-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.stories-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.stories-scroll::-webkit-scrollbar-thumb {
+  background: rgba(45, 45, 45, 0.14);
+  border-radius: 9999px;
+}
+
+.stories-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(45, 45, 45, 0.28);
+}
+
+@keyframes gentlePulse {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+.animate-ready-dot {
+  animation: gentlePulse 2.6s ease-in-out infinite;
+}

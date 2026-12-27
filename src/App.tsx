@@ -1,0 +1,827 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArchiveDrawer } from './components/ArchiveDrawer';
+import { DissolveParticleSystem, type GlyphSnapshot } from './engine/dissolveParticles';
+import { NebulaRenderer } from './engine/nebulaRenderer';
+import { extractHaikuVisualState } from './engine/semantics';
+import {
+  deleteHaikuFromArchive,
+  loadSavedHaikus,
+  saveHaikuToArchive,
+} from './engine/storage';
+import { evaluateHaikuSyllables, HAIKU_TARGETS } from './engine/syllables';
+import type { HaikuLines, SavedHaiku } from './types';
+
+type AppMode = 'drafting' | 'engraved';
+
+const PLACEHOLDERS: readonly [string, string, string] = [
+  'The night sky...',
+  'shines with quiet drifting stars...',
+  'gold dissolves to dawn...',
+];
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function formatEngravedDate(timestamp: number): string {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    })
+      .format(new Date(timestamp))
+      .toUpperCase();
+  } catch {
+    return new Date(timestamp).toDateString().toUpperCase();
+  }
+}
+
+function generateMasterSeed(): number {
+  return Math.floor(100 + Math.random() * 899999);
+}
+
+interface CachedGlyphMetric {
+  el: HTMLElement;
+  nx: number;
+  ny: number;
+  smoothedPerceptualLum: number;
+  onDarkBg: boolean;
+  isMeta?: boolean;
+}
+
+export const App: React.FC = () => {
+  const [lines, setLines] = useState<HaikuLines>(['', '', '']);
+  const [mode, setMode] = useState<AppMode>('drafting');
+  const [activeLine, setActiveLine] = useState<number>(0);
+  const [includeActiveWord, setIncludeActiveWord] = useState<boolean>(true);
+  const [masterSeed, setMasterSeed] = useState<number>(() => generateMasterSeed());
+
+  const [engravedTimestamp, setEngravedTimestamp] = useState<number>(() => Date.now());
+  const [activePoemId, setActivePoemId] = useState<string | null>(null);
+
+  const [savedPoems, setSavedPoems] = useState<SavedHaiku[]>(() => loadSavedHaikus());
+  const [isArchiveOpen, setIsArchiveOpen] = useState<boolean>(false);
+  const [isDissolving, setIsDissolving] = useState<boolean>(false);
+
+  // Canvas & engine refs
+  const nebulaCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const particleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<NebulaRenderer | null>(null);
+  const particleSystemRef = useRef<DissolveParticleSystem | null>(null);
+
+  // Input & character refs
+  const inputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null]);
+  const engravedGlyphElementsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const cachedGlyphMetricsRef = useRef<CachedGlyphMetric[]>([]);
+  const chromeButtonsRef = useRef<Array<HTMLElement | null>>([]);
+  const chromeSmoothedLumRef = useRef<number[]>([1, 1, 1]);
+
+  const modeRef = useRef<AppMode>(mode);
+  modeRef.current = mode;
+
+  const isDissolvingRef = useRef<boolean>(isDissolving);
+  isDissolvingRef.current = isDissolving;
+
+  // Real-time syllable evaluation
+  const syllableInfos = useMemo(() => evaluateHaikuSyllables(lines), [lines]);
+  const is575Complete = useMemo(
+    () => syllableInfos.every((info) => info.isComplete),
+    [syllableInfos],
+  );
+  const hasAnyContent = useMemo(
+    () => lines.some((line) => line.trim().length > 0),
+    [lines],
+  );
+
+  // Debounce active mid-typing word so finished words bloom on space/newline OR brief 360ms pause
+  useEffect(() => {
+    if (mode !== 'drafting') {
+      setIncludeActiveWord(true);
+      return;
+    }
+    const currentLine = lines[activeLine] ?? '';
+    if (!currentLine.trim() || /\s$/.test(currentLine)) {
+      setIncludeActiveWord(true);
+      return;
+    }
+    setIncludeActiveWord(false);
+    const timer = window.setTimeout(() => {
+      setIncludeActiveWord(true);
+    }, 360);
+    return () => window.clearTimeout(timer);
+  }, [lines, activeLine, mode]);
+
+  // Extract semantic word tokens & procedural nebula seeds
+  const visualState = useMemo(
+    () =>
+      extractHaikuVisualState(lines, {
+        activeLine,
+        includeActiveWord: mode === 'engraved' ? true : includeActiveWord,
+        masterSeed,
+      }),
+    [lines, activeLine, includeActiveWord, mode, masterSeed],
+  );
+
+  /**
+   * Recomputes cached normalized viewport coordinates for all engraved glyphs
+   * so the 60fps luminance contrast pass performs zero DOM layout reflows.
+   */
+  const refreshGlyphRectCache = useCallback(() => {
+    if (modeRef.current !== 'engraved') {
+      cachedGlyphMetricsRef.current = [];
+      return;
+    }
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const previousMap = new Map(
+      cachedGlyphMetricsRef.current.map((m) => [
+        m.el,
+        { lum: m.smoothedPerceptualLum, onDark: m.onDarkBg },
+      ]),
+    );
+
+    const nextMetrics: CachedGlyphMetric[] = [];
+    engravedGlyphElementsRef.current.forEach((el, key) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+      const cx = (rect.left + rect.width * 0.5) / vw;
+      const cy = (rect.top + rect.height * 0.5) / vh;
+      const prev = previousMap.get(el);
+      nextMetrics.push({
+        el,
+        nx: cx,
+        ny: cy,
+        smoothedPerceptualLum: prev?.lum ?? 0.92,
+        onDarkBg: prev?.onDark ?? false,
+        isMeta: key.startsWith('meta-'),
+      });
+    });
+
+    cachedGlyphMetricsRef.current = nextMetrics;
+  }, []);
+
+  /**
+   * Per-frame adaptive typography contrast updater (zero React re-renders).
+   * Samples live background luminance behind each engraved character and smoothly
+   * shifts ink between muted warm charcoal (#28282E) and soft luminous alabaster (#FAF9F5).
+   */
+  const updateAdaptiveContrast = useCallback(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+
+    // 1. Update engraved poem glyphs & date stamp per-character
+    if (modeRef.current === 'engraved' && !isDissolvingRef.current) {
+      const metrics = cachedGlyphMetricsRef.current;
+      for (let i = 0; i < metrics.length; i++) {
+        const m = metrics[i];
+        // 5-tap neighborhood kernel across glyph bbox for stable luminance estimation
+        const lCenter = renderer.sampleLuminanceAt(m.nx, m.ny);
+        const lLeft = renderer.sampleLuminanceAt(m.nx - 0.01, m.ny);
+        const lRight = renderer.sampleLuminanceAt(m.nx + 0.01, m.ny);
+        const lUp = renderer.sampleLuminanceAt(m.nx, m.ny - 0.012);
+        const lDown = renderer.sampleLuminanceAt(m.nx, m.ny + 0.012);
+        const linearLum =
+          lCenter * 0.4 + (lLeft + lRight + lUp + lDown) * 0.15;
+
+        // Perceptual lightness (gamma ~2.2) places equal WCAG contrast crossover right at 0.50
+        const targetPerceptual = Math.pow(Math.max(0, Math.min(1, linearLum)), 1 / 2.2);
+        m.smoothedPerceptualLum += (targetPerceptual - m.smoothedPerceptualLum) * 0.16;
+
+        // Hysteresis prevents rapid toggling AND avoids lingering in unreadable 50% mid-grey!
+        // CSS transition smoothly glides between the two high-contrast perceptual poles.
+        if (!m.onDarkBg && m.smoothedPerceptualLum < 0.49) {
+          m.onDarkBg = true;
+        } else if (m.onDarkBg && m.smoothedPerceptualLum > 0.55) {
+          m.onDarkBg = false;
+        }
+
+        if (m.onDarkBg) {
+          // Luminous warm alabaster over dark/mid-dark nebula swirls
+          const depth = smoothstep(0.55, 0.18, m.smoothedPerceptualLum);
+          const base = m.isMeta ? [228, 227, 222] : [242, 241, 237];
+          const peak = m.isMeta ? [244, 243, 239] : [253, 252, 249];
+          const r = Math.round(base[0] + (peak[0] - base[0]) * depth);
+          const g = Math.round(base[1] + (peak[1] - base[1]) * depth);
+          const b = Math.round(base[2] + (peak[2] - base[2]) * depth);
+          m.el.style.color = `rgb(${r}, ${g}, ${b})`;
+
+          // Stronger protective dark cushion halo when close to gradient boundary
+          const edgeProximity = 1 - depth * 0.45;
+          const halo1 = (0.58 * edgeProximity * (m.isMeta ? 0.75 : 1)).toFixed(3);
+          const halo2 = (0.38 * edgeProximity * (m.isMeta ? 0.75 : 1)).toFixed(3);
+          m.el.style.textShadow = `0 1px 5px rgba(8, 10, 26, ${halo1}), 0 0 16px rgba(8, 10, 26, ${halo2})`;
+        } else {
+          // Deep warm charcoal ink over bright/pastel nebula regions
+          const brightness = smoothstep(0.49, 0.88, m.smoothedPerceptualLum);
+          const edgeInk = m.isMeta ? [64, 64, 74] : [28, 28, 34];
+          const openInk = m.isMeta ? [92, 92, 102] : [42, 42, 48];
+          const r = Math.round(edgeInk[0] + (openInk[0] - edgeInk[0]) * brightness);
+          const g = Math.round(edgeInk[1] + (openInk[1] - edgeInk[1]) * brightness);
+          const b = Math.round(edgeInk[2] + (openInk[2] - edgeInk[2]) * brightness);
+          m.el.style.color = `rgb(${r}, ${g}, ${b})`;
+
+          // Protective soft luminous cushion halo when background dips below pure white
+          const veil = (1 - brightness) * (m.isMeta ? 0.55 : 0.72);
+          m.el.style.textShadow =
+            veil > 0.05
+              ? `0 1px 5px rgba(255, 255, 255, ${veil.toFixed(3)}), 0 0 14px rgba(255, 255, 255, ${(veil * 0.75).toFixed(3)})`
+              : 'none';
+        }
+      }
+    }
+
+    // 2. Adapt floating corner/bottom chrome gently whenever nebula clouds reach them
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    for (let idx = 0; idx < chromeButtonsRef.current.length; idx++) {
+      const btn = chromeButtonsRef.current[idx];
+      if (!btn) continue;
+      // Bottom Dissolve button sits inside white safe-zone during drafting, so only adapt it in engraved mode
+      if (idx === 2 && modeRef.current !== 'engraved') {
+        btn.style.color = '';
+        btn.style.borderColor = '';
+        btn.style.backgroundColor = '';
+        chromeSmoothedLumRef.current[idx] = 1;
+        continue;
+      }
+      const rect = btn.getBoundingClientRect();
+      const nx = (rect.left + rect.width * 0.5) / vw;
+      const ny = (rect.top + rect.height * 0.5) / vh;
+      const lin = renderer.sampleLuminanceAt(nx, ny);
+      const perc = Math.pow(Math.max(0, Math.min(1, lin)), 1 / 2.2);
+      const prev = chromeSmoothedLumRef.current[idx] ?? 1;
+      const next = prev + (perc - prev) * 0.12;
+      chromeSmoothedLumRef.current[idx] = next;
+
+      // On pure white canvas (perc > 0.96), keep top-left branding ultra-minimal without heavy border
+      if (idx === 0 && next > 0.95 && modeRef.current === 'drafting') {
+        btn.style.color = 'rgba(155, 155, 162, 0.85)';
+        btn.style.borderColor = 'transparent';
+        btn.style.backgroundColor = 'transparent';
+        continue;
+      }
+
+      const onDark = smoothstep(0.55, 0.42, next);
+      const cr = Math.round(58 + (244 - 58) * onDark);
+      const cg = Math.round(58 + (243 - 58) * onDark);
+      const cb = Math.round(64 + (239 - 64) * onDark);
+      btn.style.color = `rgb(${cr}, ${cg}, ${cb})`;
+      btn.style.borderColor =
+        onDark > 0.5 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(30, 30, 36, 0.10)';
+      btn.style.backgroundColor =
+        onDark > 0.5 ? 'rgba(18, 20, 36, 0.32)' : 'rgba(255, 255, 255, 0.62)';
+    }
+  }, []);
+
+  // Initialize WebGL NebulaRenderer & DissolveParticleSystem
+  useEffect(() => {
+    const nebulaCanvas = nebulaCanvasRef.current;
+    const particleCanvas = particleCanvasRef.current;
+    if (!nebulaCanvas || !particleCanvas) return;
+
+    const renderer = new NebulaRenderer(nebulaCanvas, updateAdaptiveContrast);
+    const particles = new DissolveParticleSystem(particleCanvas);
+    rendererRef.current = renderer;
+    particleSystemRef.current = particles;
+
+    renderer.start();
+
+    const handleResize = () => {
+      renderer.resize();
+      particles.resize();
+      refreshGlyphRectCache();
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      renderer.destroy();
+      particles.stop();
+    };
+  }, [updateAdaptiveContrast, refreshGlyphRectCache]);
+
+  // Sync procedural seeds to WebGL renderer whenever semantic tokens change
+  useEffect(() => {
+    if (isDissolving) return;
+    rendererRef.current?.syncSeeds(visualState.seeds);
+  }, [visualState.seeds, isDissolving]);
+
+  // Refresh glyph bounding boxes when entering Engraved mode or switching archived poems
+  useEffect(() => {
+    if (mode === 'engraved') {
+      // Allow DOM layout to settle, then cache glyph bounding rects
+      const raf = window.requestAnimationFrame(() => {
+        refreshGlyphRectCache();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    } else {
+      cachedGlyphMetricsRef.current = [];
+    }
+  }, [mode, lines, engravedTimestamp, refreshGlyphRectCache]);
+
+  // Focus first line on initial load
+  useEffect(() => {
+    inputRefs.current[0]?.focus();
+  }, []);
+
+  const handleLineChange = (index: number, rawValue: string) => {
+    // Support pasting a multi-line haiku cleanly across lines
+    if (rawValue.includes('\n')) {
+      const split = rawValue
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((_, idx) => idx < 3);
+      setLines((prev) => {
+        const next: HaikuLines = [...prev] as HaikuLines;
+        for (let offset = 0; offset < split.length && index + offset < 3; offset++) {
+          next[index + offset] = split[offset];
+        }
+        return next;
+      });
+      const nextFocus = Math.min(2, index + split.length - 1);
+      setActiveLine(nextFocus);
+      window.requestAnimationFrame(() => inputRefs.current[nextFocus]?.focus());
+      return;
+    }
+
+    setLines((prev) => {
+      const next: HaikuLines = [...prev] as HaikuLines;
+      next[index] = rawValue;
+      return next;
+    });
+  };
+
+  const handleKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      // Immediately commit active word visuals on newline
+      setIncludeActiveWord(true);
+      if (index < 2) {
+        setActiveLine(index + 1);
+        inputRefs.current[index + 1]?.focus();
+      } else if ((e.metaKey || e.ctrlKey) && hasAnyContent) {
+        handleCommit();
+      }
+    } else if (e.key === 'Backspace' && lines[index] === '' && index > 0) {
+      e.preventDefault();
+      const prevIdx = index - 1;
+      setActiveLine(prevIdx);
+      const prevInput = inputRefs.current[prevIdx];
+      if (prevInput) {
+        prevInput.focus();
+        const len = prevInput.value.length;
+        prevInput.setSelectionRange(len, len);
+      }
+    } else if (e.key === 'ArrowUp' && index > 0) {
+      e.preventDefault();
+      setActiveLine(index - 1);
+      inputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowDown' && index < 2) {
+      e.preventDefault();
+      setActiveLine(index + 1);
+      inputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  /**
+   * Commits ("Engraves") the haiku:
+   * - Locks poem into presentation state
+   * - Dissolves center white safe-zone mask so nebula envelops the typography
+   * - Saves poem + full generative state to localStorage archive
+   */
+  const handleCommit = () => {
+    if (!hasAnyContent || isDissolving || mode === 'engraved') return;
+
+    const now = Date.now();
+    const fullVisual = extractHaikuVisualState(lines, {
+      includeActiveWord: true,
+      masterSeed,
+    });
+
+    const id = `haiku-${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const syllablesTuple: [number, number, number] = [
+      syllableInfos[0].count,
+      syllableInfos[1].count,
+      syllableInfos[2].count,
+    ];
+
+    const savedEntry: SavedHaiku = {
+      id,
+      lines: [lines[0].trim(), lines[1].trim(), lines[2].trim()],
+      syllables: syllablesTuple,
+      createdAt: now,
+      tokens: fullVisual.profiles,
+      cloudSeeds: fullVisual.seeds,
+      masterSeed,
+    };
+
+    const updatedArchive = saveHaikuToArchive(savedEntry);
+    setSavedPoems(updatedArchive);
+    setActivePoemId(id);
+    setEngravedTimestamp(now);
+    setIncludeActiveWord(true);
+    setLines(savedEntry.lines);
+    setMode('engraved');
+
+    rendererRef.current?.syncSeeds(fullVisual.seeds);
+    rendererRef.current?.setSafeZone(false);
+  };
+
+  /**
+   * Reopens any archived haiku directly in its Engraved state, faithfully regenerating its nebula.
+   */
+  const handleSelectArchivedPoem = (poem: SavedHaiku) => {
+    if (isDissolving) return;
+
+    setIsArchiveOpen(false);
+    setMasterSeed(poem.masterSeed);
+    setLines([...poem.lines] as HaikuLines);
+    setEngravedTimestamp(poem.createdAt);
+    setActivePoemId(poem.id);
+    setMode('engraved');
+
+    const seedsToRestore =
+      poem.cloudSeeds && poem.cloudSeeds.length > 0
+        ? poem.cloudSeeds
+        : extractHaikuVisualState(poem.lines, {
+            includeActiveWord: true,
+            masterSeed: poem.masterSeed,
+          }).seeds;
+
+    const renderer = rendererRef.current;
+    if (renderer) {
+      renderer.resetToCleanWhite();
+      renderer.setSafeZone(false, false);
+      renderer.syncSeeds(seedsToRestore, false);
+    }
+  };
+
+  const handleDeleteArchivedPoem = (id: string) => {
+    const updated = deleteHaikuFromArchive(id);
+    setSavedPoems(updated);
+    if (activePoemId === id) {
+      setActivePoemId(null);
+    }
+  };
+
+  /**
+   * Captures visible glyphs from either Engraved spans or Drafting centered inputs
+   * so Dissolve converts every visible character into drifting dust particles.
+   */
+  const captureVisibleGlyphSnapshots = (): GlyphSnapshot[] => {
+    const snapshots: GlyphSnapshot[] = [];
+
+    if (mode === 'engraved') {
+      engravedGlyphElementsRef.current.forEach((el) => {
+        const ch = el.textContent ?? '';
+        if (!ch.trim()) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const computed = window.getComputedStyle(el);
+        snapshots.push({
+          char: ch,
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height,
+          font: `${computed.fontStyle} ${computed.fontWeight} ${computed.fontSize} ${computed.fontFamily}`,
+          color: el.style.color || computed.color || '#2D2D2D',
+        });
+      });
+      return snapshots;
+    }
+
+    // Drafting state: measure exact character positions inside each centered input
+    const measureCanvas = document.createElement('canvas');
+    const mCtx = measureCanvas.getContext('2d');
+    if (!mCtx) return snapshots;
+
+    for (let i = 0; i < 3; i++) {
+      const input = inputRefs.current[i];
+      const text = lines[i];
+      if (!input || !text || !text.trim()) continue;
+
+      const rect = input.getBoundingClientRect();
+      const computed = window.getComputedStyle(input);
+      const font = `${computed.fontStyle} ${computed.fontWeight} ${computed.fontSize} ${computed.fontFamily}`;
+      const fontSizePx = parseFloat(computed.fontSize) || 26;
+      const letterSpacingPx = parseFloat(computed.letterSpacing) || 0;
+
+      mCtx.font = font;
+
+      // Measure total line width including letter-spacing
+      const charWidths = Array.from(text).map((ch) => mCtx.measureText(ch).width);
+      const totalWidth =
+        charWidths.reduce((acc, w) => acc + w, 0) +
+        Math.max(0, text.length - 1) * letterSpacingPx;
+
+      let cursorX = rect.left + rect.width * 0.5 - totalWidth * 0.5;
+      const glyphTop = rect.top + (rect.height - fontSizePx * 1.25) * 0.5;
+
+      Array.from(text).forEach((ch, idx) => {
+        const w = charWidths[idx];
+        if (ch.trim()) {
+          snapshots.push({
+            char: ch,
+            x: cursorX,
+            y: glyphTop,
+            width: Math.max(6, w),
+            height: fontSizePx * 1.25,
+            font,
+            color: computed.color || '#2D2D2D',
+          });
+        }
+        cursorX += w + letterSpacingPx;
+      });
+    }
+
+    return snapshots;
+  };
+
+  /**
+   * Dissolve to Void: scatters visible letters into drifting particles while
+   * dissipating the nebula back to a pure #FFFFFF canvas.
+   */
+  const handleDissolve = () => {
+    if (isDissolving) return;
+
+    // If canvas is already completely empty in drafting mode, simply re-focus
+    if (mode === 'drafting' && !hasAnyContent) {
+      inputRefs.current[0]?.focus();
+      return;
+    }
+
+    const glyphs = captureVisibleGlyphSnapshots();
+    setIsDissolving(true);
+
+    const dissolveSeconds = 1.55;
+    rendererRef.current?.triggerDissolve(dissolveSeconds);
+
+    const finishReset = () => {
+      rendererRef.current?.resetToCleanWhite();
+      engravedGlyphElementsRef.current.clear();
+      cachedGlyphMetricsRef.current = [];
+      setLines(['', '', '']);
+      setMode('drafting');
+      setActiveLine(0);
+      setActivePoemId(null);
+      setMasterSeed(generateMasterSeed());
+      setIsDissolving(false);
+      window.requestAnimationFrame(() => {
+        inputRefs.current[0]?.focus();
+      });
+    };
+
+    if (glyphs.length > 0 && particleSystemRef.current) {
+      particleSystemRef.current.spawnFromGlyphs(glyphs, finishReset);
+    } else {
+      window.setTimeout(finishReset, dissolveSeconds * 1000);
+    }
+  };
+
+  const registerGlyphRef = (key: string) => (el: HTMLSpanElement | null) => {
+    if (el) {
+      engravedGlyphElementsRef.current.set(key, el);
+    } else {
+      engravedGlyphElementsRef.current.delete(key);
+    }
+  };
+
+  const formattedDate = useMemo(
+    () => formatEngravedDate(engravedTimestamp),
+    [engravedTimestamp],
+  );
+
+  return (
+    <div className="relative w-full h-full overflow-hidden select-none bg-white">
+      {/* Layer 0: 60fps WebGL Domain-Warped Nebula Canvas */}
+      <canvas
+        ref={nebulaCanvasRef}
+        aria-hidden="true"
+        className="fixed inset-0 w-full h-full pointer-events-none"
+      />
+
+      {/* Layer 1: Top-bar minimal branding & Gradient Stories Archive toggle */}
+      <header className="fixed top-0 left-0 right-0 z-20 flex items-center justify-between px-6 sm:px-10 py-6 pointer-events-none">
+        <div
+          ref={(el) => {
+            chromeButtonsRef.current[0] = el;
+          }}
+          className="text-[11px] uppercase tracking-[0.26em] text-neutral-400/85 px-3.5 py-1.5 rounded-full backdrop-blur-md border border-transparent transition-colors duration-300"
+        >
+          Nebula Haiku
+        </div>
+
+        <button
+          ref={(el) => {
+            chromeButtonsRef.current[1] = el;
+          }}
+          type="button"
+          onClick={() => setIsArchiveOpen(true)}
+          aria-label="Open Gradient Stories archive"
+          className="pointer-events-auto group flex items-center gap-2.5 px-3.5 py-1.5 rounded-full text-xs tracking-[0.12em] uppercase text-neutral-600 bg-white/55 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
+        >
+          <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-indigo-900 via-amber-400 to-cyan-400 opacity-80 group-hover:scale-110 transition-transform" />
+          <span>Stories</span>
+          {savedPoems.length > 0 && (
+            <span className="font-mono-num text-[10px] opacity-65">
+              {savedPoems.length}
+            </span>
+          )}
+        </button>
+      </header>
+
+      {/* Layer 2: Centered Haiku Writing & Engraved Presentation Stage */}
+      <main className="relative z-10 w-full h-full flex flex-col items-center justify-center px-6">
+        <div
+          className={`w-full max-w-2xl flex flex-col items-center transition-opacity duration-300 ${
+            isDissolving ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          {mode === 'drafting' ? (
+            /* DRAFTING STATE: Pure center safe-zone 3-line editor with subtle syllable indicators */
+            <div className="w-full flex flex-col items-center space-y-5 sm:space-y-6">
+              {[0, 1, 2].map((idx) => {
+                const info = syllableInfos[idx];
+                const lineHasText = lines[idx].trim().length > 0;
+
+                return (
+                  <div
+                    key={idx}
+                    className="relative w-full max-w-xl flex items-center justify-center group"
+                  >
+                    <input
+                      ref={(el) => {
+                        inputRefs.current[idx] = el;
+                      }}
+                      type="text"
+                      value={lines[idx]}
+                      onFocus={() => setActiveLine(idx)}
+                      onChange={(e) => handleLineChange(idx, e.target.value)}
+                      onKeyDown={(e) => handleKeyDown(idx, e)}
+                      placeholder={PLACEHOLDERS[idx]}
+                      spellCheck={false}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      aria-label={`Haiku line ${idx + 1} (${HAIKU_TARGETS[idx]} syllables)`}
+                      className="w-full bg-transparent text-center font-poetic text-[22px] sm:text-[27px] leading-snug tracking-[0.015em] text-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 pr-12 pl-12 transition-colors"
+                    />
+
+                    {/* Subtle low-contrast syllable counter beside each line */}
+                    <div
+                      aria-live="polite"
+                      data-testid={`syllable-indicator-${idx}`}
+                      className={`absolute right-1 sm:right-2 flex items-center gap-1.5 font-mono-num text-[11px] tracking-wider px-2.5 py-0.5 rounded-full backdrop-blur-sm transition-all duration-500 select-none ${
+                        info.isComplete
+                          ? 'text-emerald-900/90 bg-white/80 ring-1 ring-emerald-600/28 shadow-2xs'
+                          : info.isOver
+                            ? 'text-amber-900/75 bg-white/75 ring-1 ring-amber-600/20'
+                            : lineHasText || activeLine === idx
+                              ? 'text-neutral-500/85 bg-white/60'
+                              : 'text-neutral-300/70'
+                      }`}
+                    >
+                      {info.isComplete && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600/75" />
+                      )}
+                      <span>
+                        {info.count}/{info.target}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* ENGRAVED STATE: Read-only presentation with per-character adaptive luminance contrast */
+            <div
+              data-testid="engraved-poem"
+              className="w-full flex flex-col items-center select-text"
+            >
+              <div className="flex flex-col items-center space-y-4 sm:space-y-5 text-center">
+                {lines.map((line, lineIdx) => (
+                  <p
+                    key={lineIdx}
+                    className="font-poetic text-[24px] sm:text-[30px] leading-snug tracking-[0.018em] min-h-[1.35em]"
+                  >
+                    {Array.from(line).map((ch, charIdx) => {
+                      const key = `g-${lineIdx}-${charIdx}`;
+                      if (ch === ' ') {
+                        return (
+                          <span key={key} className="inline-block w-[0.28em]">
+                            {' '}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span
+                          key={key}
+                          ref={registerGlyphRef(key)}
+                          data-glyph="true"
+                          className="inline-block transition-[color,text-shadow] duration-300 ease-out"
+                          style={{ color: '#28282E' }}
+                        >
+                          {ch}
+                        </span>
+                      );
+                    })}
+                  </p>
+                ))}
+              </div>
+
+              {/* Minimal date stamp beneath engraved haiku */}
+              <div
+                data-testid="engraved-datestamp"
+                className="mt-10 flex items-center gap-2 font-mono-num text-[10.5px] tracking-[0.26em] uppercase"
+              >
+                {Array.from(formattedDate).map((ch, idx) => {
+                  const key = `meta-${idx}`;
+                  if (ch === ' ') {
+                    return (
+                      <span key={key} className="inline-block w-[0.35em]">
+                        {' '}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span
+                      key={key}
+                      ref={registerGlyphRef(key)}
+                      data-glyph-meta="true"
+                      className="inline-block transition-[color,text-shadow] duration-300 ease-out"
+                      style={{ color: '#62626C' }}
+                    >
+                      {ch}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Subtle Tactile Action Controls beneath poem */}
+          <div className="mt-12 flex items-center justify-center gap-3.5">
+            {mode === 'drafting' && (
+              <button
+                type="button"
+                onClick={handleCommit}
+                disabled={!hasAnyContent}
+                data-testid="commit-button"
+                className={`group relative flex items-center gap-2.5 px-5 py-2 rounded-full text-xs uppercase tracking-[0.18em] transition-all duration-500 ${
+                  !hasAnyContent
+                    ? 'text-neutral-300 border border-neutral-200/70 cursor-not-allowed opacity-60'
+                    : is575Complete
+                      ? 'text-neutral-800 bg-white/85 border border-emerald-700/30 shadow-sm shadow-emerald-950/8 hover:border-emerald-700/55 hover:shadow-md cursor-pointer'
+                      : 'text-neutral-600 bg-white/75 border border-neutral-900/14 hover:text-neutral-900 hover:border-neutral-900/30 cursor-pointer'
+                }`}
+              >
+                {is575Complete && (
+                  <span
+                    title="5-7-5 Haiku Complete"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-ready-dot"
+                  />
+                )}
+                <span>Commit</span>
+              </button>
+            )}
+
+            {(hasAnyContent || mode === 'engraved') && (
+              <button
+                ref={(el) => {
+                  chromeButtonsRef.current[2] = el;
+                }}
+                type="button"
+                onClick={handleDissolve}
+                data-testid="dissolve-button"
+                className="px-4.5 py-2 rounded-full text-xs uppercase tracking-[0.18em] text-neutral-500 hover:text-neutral-800 bg-white/45 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
+              >
+                {mode === 'engraved' ? 'Dissolve · New Poem' : 'Dissolve'}
+              </button>
+            )}
+          </div>
+        </div>
+      </main>
+
+      {/* Layer 3: Full-Viewport Glyph Particle Dissolution Canvas */}
+      <canvas
+        ref={particleCanvasRef}
+        aria-hidden="true"
+        className="fixed inset-0 z-30 w-full h-full pointer-events-none"
+      />
+
+      {/* Layer 4: Slide-over Gradient Stories Archive Drawer */}
+      <ArchiveDrawer
+        isOpen={isArchiveOpen}
+        poems={savedPoems}
+        activePoemId={activePoemId}
+        onClose={() => setIsArchiveOpen(false)}
+        onSelectPoem={handleSelectArchivedPoem}
+        onDeletePoem={handleDeleteArchivedPoem}
+      />
+    </div>
+  );
+};
+
+export default App;
