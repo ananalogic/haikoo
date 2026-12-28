@@ -328,6 +328,28 @@ const ArchivePoemCard: React.FC<ArchivePoemCardProps> = ({
     startAnimationLoop();
   };
 
+  const handleTrashKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (e.repeat || phaseRef.current === 'scattering' || phaseRef.current === 'collapsing') return;
+    if (particlesRef.current.length === 0) {
+      particlesRef.current = sampleCardParticles();
+    }
+    phaseRef.current = 'holding';
+    setPhase('holding');
+    startAnimationLoop();
+  };
+
+  const handleTrashKeyUp = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.stopPropagation();
+    if (phaseRef.current !== 'holding') return;
+    phaseRef.current = 'reversing';
+    setPhase('reversing');
+    startAnimationLoop();
+  };
+
   const gradientCss = buildStoryPreviewGradient(poem.tokens);
   const isParticleActive = phase !== 'idle';
   const isCollapsing = phase === 'collapsing';
@@ -339,7 +361,7 @@ const ArchivePoemCard: React.FC<ArchivePoemCardProps> = ({
 
   return (
     <div
-      className={`grid transition-[grid-template-rows,opacity,margin] duration-420 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+      className={`grid transition-[grid-template-rows,opacity,margin] duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
         isCollapsing ? 'grid-rows-[0fr] opacity-0 !mb-0' : 'grid-rows-[1fr] opacity-100 mb-3.5'
       }`}
     >
@@ -390,6 +412,15 @@ const ArchivePoemCard: React.FC<ArchivePoemCardProps> = ({
                 onPointerDown={handleTrashPointerDown}
                 onPointerUp={handleTrashPointerRelease}
                 onPointerCancel={handleTrashPointerRelease}
+                onKeyDown={handleTrashKeyDown}
+                onKeyUp={handleTrashKeyUp}
+                onBlur={() => {
+                  if (phaseRef.current === 'holding') {
+                    phaseRef.current = 'reversing';
+                    setPhase('reversing');
+                    startAnimationLoop();
+                  }
+                }}
                 className={`relative w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer touch-none ${
                   phase === 'holding'
                     ? 'opacity-100 text-red-700 bg-red-500/10'
@@ -483,6 +514,16 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
   const [volume, setVolume] = useState<number>(() => getMasterVolume());
   const [isVolumeOpen, setIsVolumeOpen] = useState<boolean>(false);
   const lastNonZeroVolumeRef = useRef<number>(volume > 0 ? volume : 0.75);
+
+  // Close Living Branches drawer on Escape key
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isOpen, onClose]);
 
   const handleVolumeChange = (next: number) => {
     const clamped = setMasterVolume(next);

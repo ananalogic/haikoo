@@ -5,9 +5,6 @@ import {
   HEPTA_START_ANGLE,
 } from './semantics';
 
-const LUM_W = 80;
-const LUM_H = 48;
-
 export interface HoveredBranchInfo {
   familyId: string;
   colorRgb: [number, number, number];
@@ -162,10 +159,6 @@ function rgbStr(c: [number, number, number], alpha = 1): string {
   return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
 }
 
-function srgbChannelToLinear(c: number): number {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-
 /**
  * Generates deterministic, hierarchical 3-generation organic Arrival ink branches:
  * - Gen 1 (2 words): 2 compact starter shoots + 5 fine droplets
@@ -308,10 +301,6 @@ export class NebulaRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D | null = null;
 
-  private lumCanvas: HTMLCanvasElement;
-  private lumCtx: CanvasRenderingContext2D | null;
-  private lumGrid = new Float32Array(LUM_W * LUM_H).fill(1.0);
-
   private wordNodes: RingWordNode[] = [];
   private branches = new Map<string, BranchCluster>();
   private pulses: BranchHighlightPulse[] = [];
@@ -319,7 +308,6 @@ export class NebulaRenderer {
   private rafId: number | null = null;
   private startTime = performance.now();
   private lastFrameTime = performance.now();
-  private frameCounter = 0;
 
   private currentArcEnd = HEPTA_START_ANGLE;
   private targetArcEnd = HEPTA_START_ANGLE;
@@ -351,12 +339,6 @@ export class NebulaRenderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.onFrameCallback = onFrame;
-
-    this.lumCanvas = document.createElement('canvas');
-    this.lumCanvas.width = LUM_W;
-    this.lumCanvas.height = LUM_H;
-    this.lumCtx = this.lumCanvas.getContext('2d', { willReadFrequently: true });
-
     this.resize();
   }
 
@@ -614,32 +596,6 @@ export class NebulaRenderer {
     this.dissolveProgress = 0.0;
     this.targetCommitted = 0.0;
     this.currentCommitted = 0.0;
-    this.lumGrid.fill(1.0);
-  }
-
-  public sampleLuminanceAt(nx: number, ny: number): number {
-    const clampedX = Math.max(0, Math.min(1, nx));
-    const clampedY = Math.max(0, Math.min(1, ny));
-
-    const gx = clampedX * (LUM_W - 1);
-    const gy = clampedY * (LUM_H - 1);
-
-    const x0 = Math.floor(gx);
-    const y0 = Math.floor(gy);
-    const x1 = Math.min(LUM_W - 1, x0 + 1);
-    const y1 = Math.min(LUM_H - 1, y0 + 1);
-
-    const tx = gx - x0;
-    const ty = gy - y0;
-
-    const l00 = this.lumGrid[y0 * LUM_W + x0];
-    const l10 = this.lumGrid[y0 * LUM_W + x1];
-    const l01 = this.lumGrid[y1 * LUM_W + x0];
-    const l11 = this.lumGrid[y1 * LUM_W + x1];
-
-    const top = l00 + (l10 - l00) * tx;
-    const bot = l01 + (l11 - l01) * tx;
-    return top + (bot - top) * ty;
   }
 
   public start(): void {
@@ -667,7 +623,6 @@ export class NebulaRenderer {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
     const elapsed = (now - this.startTime) / 1000;
-    this.frameCounter += 1;
 
     this.currentCommitted +=
       (this.targetCommitted - this.currentCommitted) * (1 - Math.exp(-3.0 * dt));
@@ -845,7 +800,6 @@ export class NebulaRenderer {
       .sort((a, b) => a.currentAngle - b.currentAngle);
 
     if (activeNodes.length === 0 && this.pulses.length === 0) {
-      this.lumGrid.fill(1.0);
       ctx.restore();
       return;
     }
@@ -1278,18 +1232,5 @@ export class NebulaRenderer {
     }
 
     ctx.restore();
-
-    // Update downsampled luminance grid every 3rd frame for adaptive contrast
-    if (this.lumCtx && this.frameCounter % 3 === 0) {
-      this.lumCtx.drawImage(this.canvas, 0, 0, LUM_W, LUM_H);
-      const img = this.lumCtx.getImageData(0, 0, LUM_W, LUM_H).data;
-      for (let i = 0; i < LUM_W * LUM_H; i++) {
-        const o = i * 4;
-        const rLin = srgbChannelToLinear(img[o] / 255);
-        const gLin = srgbChannelToLinear(img[o + 1] / 255);
-        const bLin = srgbChannelToLinear(img[o + 2] / 255);
-        this.lumGrid[i] = 0.2126 * rLin + 0.7152 * gLin + 0.0722 * bLin;
-      }
-    }
   }
 }

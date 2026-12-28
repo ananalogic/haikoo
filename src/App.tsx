@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveDrawer } from './components/ArchiveDrawer';
 import { DissolveParticleSystem, type GlyphSnapshot } from './engine/dissolveParticles';
 import { lookupLexiconFamily, PHRASE_FAMILIES, type ConceptualFamilyId } from './engine/lexicon';
@@ -16,7 +16,7 @@ import {
   saveHaikuToArchive,
 } from './engine/storage';
 import { evaluateHaikuSyllables, HAIKU_TARGETS } from './engine/syllables';
-import type { HaikuLines, SavedHaiku } from './types';
+import type { HaikuLines, NebulaCloudSeed, SavedHaiku } from './types';
 
 type AppMode = 'drafting' | 'engraved';
 
@@ -25,11 +25,6 @@ const PLACEHOLDERS: readonly [string, string, string] = [
   'shines with quiet drifting stars...',
   'gold dissolves to dawn...',
 ];
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
 
 function formatEngravedDate(timestamp: number): string {
   try {
@@ -47,15 +42,6 @@ function formatEngravedDate(timestamp: number): string {
 
 function generateMasterSeed(): number {
   return Math.floor(100 + Math.random() * 899999);
-}
-
-interface CachedGlyphMetric {
-  el: HTMLElement;
-  nx: number;
-  ny: number;
-  smoothedPerceptualLum: number;
-  onDarkBg: boolean;
-  isMeta?: boolean;
 }
 
 interface HighlightSegment {
@@ -124,6 +110,7 @@ export const App: React.FC = () => {
   const [isArchiveOpen, setIsArchiveOpen] = useState<boolean>(false);
   const [isDissolving, setIsDissolving] = useState<boolean>(false);
   const [hoveredBranch, setHoveredBranch] = useState<HoveredBranchInfo | null>(null);
+  const [restoredSeeds, setRestoredSeeds] = useState<NebulaCloudSeed[] | null>(null);
 
   // Canvas & engine refs
   const nebulaCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -131,20 +118,12 @@ export const App: React.FC = () => {
   const rendererRef = useRef<NebulaRenderer | null>(null);
   const particleSystemRef = useRef<DissolveParticleSystem | null>(null);
 
-  // Input & character refs
+  // Input, mirror & engraved glyph refs
   const inputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null]);
+  const mirrorRefs = useRef<Array<HTMLDivElement | null>>([null, null, null]);
   const engravedGlyphElementsRef = useRef<Map<string, HTMLElement>>(new Map());
-  const cachedGlyphMetricsRef = useRef<CachedGlyphMetric[]>([]);
-  const chromeButtonsRef = useRef<Array<HTMLElement | null>>([]);
-  const chromeSmoothedLumRef = useRef<number[]>([1, 1, 1]);
 
-  const modeRef = useRef<AppMode>(mode);
-  modeRef.current = mode;
-
-  const isDissolvingRef = useRef<boolean>(isDissolving);
-  isDissolvingRef.current = isDissolving;
-
-  // Track previous category branch counts so we play a ding + highlight pulse whenever a word sprouts/expands a branch
+  // Track previous category branch counts so we play a low hum + highlight pulse whenever a word sprouts/expands a branch
   const prevBranchCountsRef = useRef<Map<string, number>>(new Map());
 
   // Real-time syllable evaluation
@@ -188,100 +167,13 @@ export const App: React.FC = () => {
     [lines, activeLine, includeActiveWord, mode, masterSeed],
   );
 
-  /**
-   * Recomputes cached normalized viewport coordinates for all engraved glyphs
-   * so the 60fps luminance contrast pass performs zero DOM layout reflows.
-   */
-  const refreshGlyphRectCache = useCallback(() => {
-    if (modeRef.current !== 'engraved') {
-      cachedGlyphMetricsRef.current = [];
-      return;
-    }
-    const vw = Math.max(1, window.innerWidth);
-    const vh = Math.max(1, window.innerHeight);
-    const previousMap = new Map(
-      cachedGlyphMetricsRef.current.map((m) => [
-        m.el,
-        { lum: m.smoothedPerceptualLum, onDark: m.onDarkBg },
-      ]),
-    );
-
-    const nextMetrics: CachedGlyphMetric[] = [];
-    engravedGlyphElementsRef.current.forEach((el, key) => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) return;
-      const cx = (rect.left + rect.width * 0.5) / vw;
-      const cy = (rect.top + rect.height * 0.5) / vh;
-      const prev = previousMap.get(el);
-      nextMetrics.push({
-        el,
-        nx: cx,
-        ny: cy,
-        smoothedPerceptualLum: prev?.lum ?? 0.92,
-        onDarkBg: prev?.onDark ?? false,
-        isMeta: key.startsWith('meta-'),
-      });
-    });
-
-    cachedGlyphMetricsRef.current = nextMetrics;
-  }, []);
-
-  /**
-   * Per-frame chrome contrast updater (poem glyphs live in the pure white center sanctuary
-   * and transition smoothly via CSS without per-frame DOM style clobbering).
-   */
-  const updateAdaptiveContrast = useCallback(() => {
-    const renderer = rendererRef.current;
-    if (!renderer) return;
-
-    // Adapt floating corner/bottom chrome gently whenever ink branches reach near them
-    const vw = Math.max(1, window.innerWidth);
-    const vh = Math.max(1, window.innerHeight);
-    for (let idx = 0; idx < chromeButtonsRef.current.length; idx++) {
-      const btn = chromeButtonsRef.current[idx];
-      if (!btn) continue;
-      if (idx === 2 && modeRef.current !== 'engraved') {
-        btn.style.color = '';
-        btn.style.borderColor = '';
-        btn.style.backgroundColor = '';
-        chromeSmoothedLumRef.current[idx] = 1;
-        continue;
-      }
-      const rect = btn.getBoundingClientRect();
-      const nx = (rect.left + rect.width * 0.5) / vw;
-      const ny = (rect.top + rect.height * 0.5) / vh;
-      const lin = renderer.sampleLuminanceAt(nx, ny);
-      const perc = Math.pow(Math.max(0, Math.min(1, lin)), 1 / 2.2);
-      const prev = chromeSmoothedLumRef.current[idx] ?? 1;
-      const next = prev + (perc - prev) * 0.12;
-      chromeSmoothedLumRef.current[idx] = next;
-
-      if (idx === 0 && next > 0.94) {
-        btn.style.color = '';
-        btn.style.borderColor = 'transparent';
-        btn.style.backgroundColor = 'transparent';
-        continue;
-      }
-
-      const onDark = smoothstep(0.55, 0.42, next);
-      const cr = Math.round(58 + (244 - 58) * onDark);
-      const cg = Math.round(58 + (243 - 58) * onDark);
-      const cb = Math.round(64 + (239 - 64) * onDark);
-      btn.style.color = `rgb(${cr}, ${cg}, ${cb})`;
-      btn.style.borderColor =
-        onDark > 0.5 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(30, 30, 36, 0.10)';
-      btn.style.backgroundColor =
-        onDark > 0.5 ? 'rgba(18, 20, 36, 0.32)' : 'rgba(255, 255, 255, 0.62)';
-    }
-  }, []);
-
   // Initialize Arrival Ink Renderer & DissolveParticleSystem
   useEffect(() => {
     const nebulaCanvas = nebulaCanvasRef.current;
     const particleCanvas = particleCanvasRef.current;
     if (!nebulaCanvas || !particleCanvas) return;
 
-    const renderer = new NebulaRenderer(nebulaCanvas, updateAdaptiveContrast);
+    const renderer = new NebulaRenderer(nebulaCanvas);
     renderer.setOnHoverBranch((info) => {
       setHoveredBranch(info);
       if (info) {
@@ -297,7 +189,6 @@ export const App: React.FC = () => {
     const handleResize = () => {
       renderer.resize();
       particles.resize();
-      refreshGlyphRectCache();
     };
     window.addEventListener('resize', handleResize);
 
@@ -306,7 +197,7 @@ export const App: React.FC = () => {
       renderer.destroy();
       particles.stop();
     };
-  }, [updateAdaptiveContrast, refreshGlyphRectCache]);
+  }, []);
 
   // Forward global pointer coordinates to renderer for branch hover detection
   useEffect(() => {
@@ -329,11 +220,13 @@ export const App: React.FC = () => {
     };
   }, [isArchiveOpen, isDissolving]);
 
-  // Sync procedural seeds to WebGL renderer and signal new/expanded category branches with ding + visual highlight
+  // Sync ring seeds to renderer (using stored snapshot when viewing an archived poem)
+  // and signal new/expanded category branches with low hum + highlight ripple
   useEffect(() => {
     if (isDissolving) return;
     const renderer = rendererRef.current;
-    renderer?.syncSeeds(visualState.seeds);
+    const activeSeeds = restoredSeeds ?? visualState.seeds;
+    renderer?.syncSeeds(activeSeeds);
 
     const nextCounts = new Map<string, number>();
     for (const b of visualState.branches) {
@@ -351,20 +244,7 @@ export const App: React.FC = () => {
       }
     }
     prevBranchCountsRef.current = nextCounts;
-  }, [visualState, isDissolving, mode]);
-
-  // Refresh glyph bounding boxes when entering Engraved mode or switching archived poems
-  useEffect(() => {
-    if (mode === 'engraved') {
-      // Allow DOM layout to settle, then cache glyph bounding rects
-      const raf = window.requestAnimationFrame(() => {
-        refreshGlyphRectCache();
-      });
-      return () => window.cancelAnimationFrame(raf);
-    } else {
-      cachedGlyphMetricsRef.current = [];
-    }
-  }, [mode, lines, engravedTimestamp, refreshGlyphRectCache]);
+  }, [visualState, restoredSeeds, isDissolving, mode]);
 
   // Focus first line on initial load
   useEffect(() => {
@@ -468,6 +348,7 @@ export const App: React.FC = () => {
     setActivePoemId(id);
     setEngravedTimestamp(now);
     setIncludeActiveWord(true);
+    setRestoredSeeds(fullVisual.seeds);
     setLines(savedEntry.lines);
     setMode('engraved');
 
@@ -495,17 +376,10 @@ export const App: React.FC = () => {
   };
 
   /**
-   * Reopens any archived haiku directly in its Engraved state, faithfully regenerating its nebula.
+   * Reopens any archived haiku directly in its Engraved state, faithfully regenerating its stored seeds.
    */
   const handleSelectArchivedPoem = (poem: SavedHaiku) => {
     if (isDissolving) return;
-
-    setIsArchiveOpen(false);
-    setMasterSeed(poem.masterSeed);
-    setLines([...poem.lines] as HaikuLines);
-    setEngravedTimestamp(poem.createdAt);
-    setActivePoemId(poem.id);
-    setMode('engraved');
 
     const seedsToRestore =
       poem.cloudSeeds && poem.cloudSeeds.length > 0
@@ -515,6 +389,14 @@ export const App: React.FC = () => {
             masterSeed: poem.masterSeed,
             isCommitted: true,
           }).seeds;
+
+    setIsArchiveOpen(false);
+    setMasterSeed(poem.masterSeed);
+    setRestoredSeeds(seedsToRestore);
+    setLines([...poem.lines] as HaikuLines);
+    setEngravedTimestamp(poem.createdAt);
+    setActivePoemId(poem.id);
+    setMode('engraved');
 
     const renderer = rendererRef.current;
     if (renderer) {
@@ -630,7 +512,7 @@ export const App: React.FC = () => {
       rendererRef.current?.resetToCleanWhite();
       prevBranchCountsRef.current.clear();
       engravedGlyphElementsRef.current.clear();
-      cachedGlyphMetricsRef.current = [];
+      setRestoredSeeds(null);
       setLines(['', '', '']);
       setMode('drafting');
       setActiveLine(0);
@@ -681,13 +563,20 @@ export const App: React.FC = () => {
     };
   };
 
+  const syncMirrorScroll = (idx: number, scrollLeft: number) => {
+    const mirror = mirrorRefs.current[idx];
+    if (mirror) {
+      mirror.scrollLeft = scrollLeft;
+    }
+  };
+
   return (
     <div
       className={`relative w-full h-full overflow-hidden select-none bg-white ${
         hoveredBranch ? 'cursor-pointer' : ''
       }`}
     >
-      {/* Layer 0: 60fps WebGL Domain-Warped Nebula Canvas */}
+      {/* Layer 0: 60fps Arrival Liquid-Ink Canvas */}
       <canvas
         ref={nebulaCanvasRef}
         aria-hidden="true"
@@ -697,11 +586,8 @@ export const App: React.FC = () => {
       {/* Layer 1: Top-bar minimal logo & Living Branches Archive toggle */}
       <header className="fixed top-0 left-0 right-0 z-20 flex items-center justify-between px-6 sm:px-10 py-6 pointer-events-none">
         <div
-          ref={(el) => {
-            chromeButtonsRef.current[0] = el;
-          }}
           aria-label="haiko"
-          className="flex items-center px-2.5 py-1.5 rounded-full backdrop-blur-md border border-transparent text-[#919191] transition-colors duration-300"
+          className="flex items-center px-2.5 py-1.5 rounded-full text-[#919191] transition-colors duration-300"
         >
           {/* Crisp vector SVG rendition of the haiko open-circle wordmark */}
           <svg
@@ -733,13 +619,10 @@ export const App: React.FC = () => {
         </div>
 
         <button
-          ref={(el) => {
-            chromeButtonsRef.current[1] = el;
-          }}
           type="button"
           onClick={() => setIsArchiveOpen(true)}
           aria-label="Open Living Branches archive"
-          className="pointer-events-auto group flex items-center gap-2.5 px-3.5 py-1.5 rounded-full text-xs tracking-[0.12em] uppercase text-neutral-600 bg-white/55 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
+          className="pointer-events-auto group flex items-center gap-2.5 px-3.5 py-1.5 rounded-full text-xs tracking-[0.12em] uppercase text-neutral-600 bg-white/70 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
         >
           <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-indigo-900 via-amber-400 to-cyan-400 opacity-80 group-hover:scale-110 transition-transform" />
           <span>Living Branches</span>
@@ -770,9 +653,12 @@ export const App: React.FC = () => {
                     key={idx}
                     className="relative w-full max-w-xl flex items-center justify-center group"
                   >
-                    {/* Always-mounted pixel-aligned text layer so hovering branches never swaps or flickers */}
+                    {/* Always-mounted pixel-aligned text layer synced with input scrollLeft */}
                     {lines[idx] && (
                       <div
+                        ref={(el) => {
+                          mirrorRefs.current[idx] = el;
+                        }}
                         aria-hidden="true"
                         className="pointer-events-none absolute inset-0 flex items-center justify-center font-poetic text-[20px] sm:text-[24px] leading-snug tracking-[0.015em] py-1 px-16 sm:px-20 whitespace-pre overflow-hidden"
                       >
@@ -804,7 +690,12 @@ export const App: React.FC = () => {
                       type="text"
                       value={lines[idx]}
                       onFocus={() => setActiveLine(idx)}
-                      onChange={(e) => handleLineChange(idx, e.target.value)}
+                      onChange={(e) => {
+                        handleLineChange(idx, e.target.value);
+                        syncMirrorScroll(idx, e.currentTarget.scrollLeft);
+                      }}
+                      onScroll={(e) => syncMirrorScroll(idx, e.currentTarget.scrollLeft)}
+                      onSelect={(e) => syncMirrorScroll(idx, e.currentTarget.scrollLeft)}
                       onKeyDown={(e) => handleKeyDown(idx, e)}
                       placeholder={PLACEHOLDERS[idx]}
                       spellCheck={false}
@@ -961,13 +852,10 @@ export const App: React.FC = () => {
 
             {(hasAnyContent || mode === 'engraved') && (
               <button
-                ref={(el) => {
-                  chromeButtonsRef.current[2] = el;
-                }}
                 type="button"
                 onClick={handleDissolve}
                 data-testid="dissolve-button"
-                className="px-4.5 py-2 rounded-full text-xs uppercase tracking-[0.18em] text-neutral-500 hover:text-neutral-800 bg-white/45 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
+                className="px-4.5 py-2 rounded-full text-xs uppercase tracking-[0.18em] text-neutral-500 hover:text-neutral-800 bg-white/70 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
               >
                 {mode === 'engraved' ? 'New Poem' : 'Dissolve'}
               </button>
@@ -983,7 +871,7 @@ export const App: React.FC = () => {
         className="fixed inset-0 z-30 w-full h-full pointer-events-none"
       />
 
-      {/* Layer 4: Slide-over Gradient Stories Archive Drawer */}
+      {/* Layer 4: Slide-over Living Branches Archive Drawer */}
       <ArchiveDrawer
         isOpen={isArchiveOpen}
         poems={savedPoems}

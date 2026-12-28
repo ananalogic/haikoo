@@ -293,9 +293,9 @@ export function extractHaikuVisualState(
     });
   }
 
-  // OUTWARD CATEGORY SUB-BRANCHING:
-  // When 2+ words share a conceptual family, that family's branch expands outward like a tree
-  // in harmonious shades of the same family (2 words -> 2-tier forked branch; 3+ words -> 3-tier crown).
+  // Summarize active outward category branches (2+ words in the same conceptual family)
+  // for highlight ripples, melodic hums, and the Preserve ceremony.
+  // (Branch limb geometry is rendered directly from the ring seeds in NebulaRenderer.)
   const clampBranchAngle = (ang: number) =>
     Math.max(HEPTA_START_ANGLE + 0.04, Math.min(HEPTA_END_ANGLE - 0.04, ang));
 
@@ -306,87 +306,11 @@ export function extractHaikuVisualState(
     const root = familyRootInfo.get(familyId);
     if (!root) continue;
 
-    const bSeed = hashString(`branch:${familyId}:${masterSeed}`);
-    const trunkBend = (seededUnit(bSeed, 1) - 0.5) * 0.045;
-    const rootAng = clampBranchAngle(root.angle);
-
-    // Helper to create a harmonic same-family pigment variant for each outward branch tier
-    const makeBranchProfile = (tier: number, forkIdx: number): WordVisualProfile => {
-      const salt = tier * 17 + forkIdx * 7;
-      const hueShift = (seededUnit(bSeed, 10 + salt) - 0.5) * 16;
-      const lumShift =
-        root.profile.luminance < 0.25
-          ? tier * 0.04
-          : (forkIdx % 2 === 0 ? 0.025 : -0.035) * tier;
-
-      return {
-        ...root.profile,
-        token: `${familyId}-branch-${tier}-${forkIdx}`,
-        lemma: `${familyId}-b${tier}-${forkIdx}`,
-        hue: (root.profile.hue + hueShift + 360) % 360,
-        secondaryHue: (root.profile.secondaryHue - hueShift * 0.8 + 360) % 360,
-        saturation: Math.min(0.92, root.profile.saturation * (1.04 - tier * 0.02)),
-        luminance: Math.max(0.12, Math.min(0.75, root.profile.luminance + lumShift)),
-        bloom: Math.min(0.95, root.profile.bloom * (1.0 + tier * 0.08)),
-        swirlVelocity: root.profile.swirlVelocity * (1.04 + tier * 0.1),
-        weight: Math.max(0.78, 1.06 - tier * 0.08),
-        seed: hashString(`${familyId}:${tier}:${forkIdx}:${masterSeed}`),
-      };
-    };
-
-    const pushBranchNode = (
-      tier: number,
-      forkIdx: number,
-      angleOffset: number,
-      radialOffset: number,
-      radius: number,
-    ) => {
-      const ang = clampBranchAngle(rootAng + angleOffset);
-      const prof = makeBranchProfile(tier, forkIdx);
-      const totalR = HEPTA_RING_RADIUS + radialOffset;
-      seeds.push({
-        id: `branch-${familyId}-t${tier}-f${forkIdx}`,
-        lineIndex: root.lineIndex,
-        tokenIndex: 100 + tier * 10 + forkIdx,
-        profile: prof,
-        angle: ang,
-        arcProgress: (ang - HEPTA_START_ANGLE) / HEPTA_SWEEP_ANGLE,
-        radialJitter: 0,
-        branchTier: tier,
-        branchRadialOffset: radialOffset,
-        familyOccurrence: count,
-        anchorX: 0.5 + Math.cos(ang) * totalR,
-        anchorY: 0.5 + Math.sin(ang) * totalR,
-        radius,
-      });
-    };
-
-    // Tier 1: Distinct outward watercolor stem trunk growing cleanly off the circle
-    pushBranchNode(1, 0, trunkBend, 0.068, 0.044);
-
-    // Tier 2 (2+ words): Clear forked outward watercolor splashes (expands twice outward!)
-    const spread2 = 0.13 + seededUnit(bSeed, 2) * 0.032;
-    pushBranchNode(2, 0, trunkBend - spread2, 0.124, 0.041);
-    pushBranchNode(2, 1, trunkBend + spread2 * 1.05, 0.13, 0.039);
-
-    let outerOffset = 0.124;
-
-    // Tier 3 (3+ words): Deeper outer crown watercolor sub-forks
-    if (count >= 3) {
-      const spread3 = 0.205 + seededUnit(bSeed, 3) * 0.038;
-      pushBranchNode(3, 0, trunkBend - spread3, 0.178, 0.034);
-      pushBranchNode(3, 1, trunkBend + (seededUnit(bSeed, 4) - 0.5) * 0.045, 0.186, 0.036);
-      if (count >= 4) {
-        pushBranchNode(3, 2, trunkBend + spread3, 0.182, 0.033);
-      }
-      outerOffset = 0.178;
-    }
-
     branches.push({
       familyId,
       count,
-      rootAngle: rootAng,
-      outerOffset,
+      rootAngle: clampBranchAngle(root.angle),
+      outerOffset: count >= 3 ? 0.178 : 0.124,
       hue: root.profile.hue,
       saturation: root.profile.saturation,
       luminance: root.profile.luminance,

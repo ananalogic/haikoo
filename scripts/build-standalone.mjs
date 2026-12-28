@@ -64,7 +64,7 @@ async function main() {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Nebula Haiku</title>
+    <title>haiko</title>
     <style>${cssCode}</style>
   </head>
   <body class="bg-white text-[#2D2D2D] antialiased selection:bg-neutral-900/10">

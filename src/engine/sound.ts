@@ -219,6 +219,21 @@ function scheduleCategoryHum(
   melOsc.stop(startTime + totalMelodyDur + 0.08);
   bodyOsc.stop(startTime + totalMelodyDur + 0.08);
   droneOsc.stop(startTime + totalMelodyDur + 0.22);
+
+  // Deterministically disconnect audio graph nodes once playback completes
+  droneOsc.onended = () => {
+    try {
+      melOsc.disconnect();
+      bodyOsc.disconnect();
+      droneOsc.disconnect();
+      melGain.disconnect();
+      bodyGain.disconnect();
+      droneGain.disconnect();
+      filter.disconnect();
+    } catch {
+      // Ignore if already disconnected
+    }
+  };
 }
 
 /**
