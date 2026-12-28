@@ -116,7 +116,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     }
   };
 
-  const handleShareOrDownloadImage = async () => {
+  const handleSaveImage = async () => {
     if (!renderer || isExporting) return;
     setIsExporting(true);
     try {
@@ -129,30 +129,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         centerYRatio: 0.475,
       });
       const blob = await canvasToBlob(canvas);
-      const filename = slugifyHaikuFilename(lines, 'share');
-      const file = new File([blob], filename, { type: 'image/png' });
-
-      // Prefer native mobile/desktop OS Share Sheet when files sharing is supported
-      if (
-        typeof navigator !== 'undefined' &&
-        typeof navigator.share === 'function' &&
-        typeof navigator.canShare === 'function' &&
-        navigator.canShare({ files: [file] })
-      ) {
-        try {
-          await navigator.share({
-            title: 'haiko',
-            text: lines.filter((l) => l.trim()).join(' / '),
-            files: [file],
-          });
-          showFeedback('Shared');
-          return;
-        } catch (err) {
-          // User cancelled native sheet — do not force download
-          if (err instanceof Error && err.name === 'AbortError') return;
-        }
-      }
-
+      const filename = slugifyHaikuFilename(lines, 'image');
       triggerBlobDownload(blob, filename);
       showFeedback('Image saved');
     } finally {
@@ -340,17 +317,17 @@ export const ShareModal: React.FC<ShareModalProps> = ({
               </span>
             </button>
 
-            {/* Share or download high-res image */}
+            {/* Save high-res image directly */}
             <button
               type="button"
-              onClick={handleShareOrDownloadImage}
+              onClick={handleSaveImage}
               disabled={isExporting}
               data-testid="share-image-button"
               className="group w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border border-neutral-900/10 hover:border-neutral-900/25 bg-white hover:bg-neutral-50/70 transition-all text-left cursor-pointer disabled:opacity-50"
             >
               <div className="flex flex-col gap-0.5 min-w-0">
                 <span className="text-[12px] font-medium tracking-[0.06em] uppercase text-neutral-800">
-                  {isExporting ? 'Preparing Image…' : 'Share Image'}
+                  {isExporting ? 'Saving…' : 'Save Image'}
                 </span>
                 <span className="text-[11px] text-neutral-400">
                   High-resolution PNG for messages &amp; stories
@@ -358,9 +335,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
               </div>
               <span className="shrink-0 text-neutral-400 group-hover:text-neutral-800 transition-colors">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
-                  <polyline points="16 6 12 2 8 6" />
-                  <line x1="12" y1="2" x2="12" y2="15" />
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
                 </svg>
               </span>
             </button>
