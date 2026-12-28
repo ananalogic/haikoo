@@ -220,19 +220,18 @@ export const App: React.FC = () => {
     };
     const handlePointerDown = (e: PointerEvent) => {
       if (e.pointerType !== 'touch') return;
-      unlockAudioOnGesture();
       if (isArchiveOpen || isDissolving) {
-        rendererRef.current?.clearTouchPin();
+        rendererRef.current?.setPointerPosition(null, null);
         return;
       }
       const target = e.target as HTMLElement | null;
       if (target && target.closest('input, button, aside')) {
-        rendererRef.current?.clearTouchPin();
+        rendererRef.current?.setPointerPosition(null, null);
         return;
       }
-      // On mobile touch, tapping a branch toggles its highlight, glows its words & plays its hum synchronously;
-      // tapping empty space or the same branch again returns to default
-      rendererRef.current?.handleTouchTap(e.clientX, e.clientY);
+      // On mobile touch, tapping a branch highlights it, glows its words & plays its hum;
+      // tapping empty space clears the highlight cleanly
+      rendererRef.current?.setPointerPosition(e.clientX, e.clientY);
     };
     const handlePointerLeave = () => {
       rendererRef.current?.setPointerPosition(null, null);
@@ -885,8 +884,11 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Subtle Tactile Action Controls: directly under the circle on mobile, centered beneath poem on desktop */}
-          <div className="mobile-under-circle-actions z-20 flex items-center justify-center gap-3 sm:static sm:mt-12 sm:gap-3.5">
+          {/* Subtle Tactile Action Controls: below the circle on mobile, centered beneath poem on desktop */}
+          <div
+            style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
+            className="fixed bottom-4 left-0 right-0 z-20 flex items-center justify-center gap-3 sm:static sm:bottom-auto sm:mt-12 sm:pb-0 sm:gap-3.5"
+          >
             {mode === 'drafting' && (
               <button
                 type="button"

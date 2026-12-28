@@ -331,7 +331,6 @@ export class NebulaRenderer {
   private pointerX: number | null = null;
   private pointerY: number | null = null;
   private hoveredFamilyId: string | null = null;
-  private pinnedTouchFamilyId: string | null = null;
   private onHoverBranchCallback?: (info: HoveredBranchInfo | null) => void;
 
   private onFrameCallback?: () => void;
@@ -394,106 +393,6 @@ export class NebulaRenderer {
   public setPointerPosition(clientX: number | null, clientY: number | null): void {
     this.pointerX = clientX;
     this.pointerY = clientY;
-  }
-
-  public clearTouchPin(): void {
-    this.pinnedTouchFamilyId = null;
-    if (this.hoveredFamilyId !== null) {
-      this.hoveredFamilyId = null;
-      this.onHoverBranchCallback?.(null);
-    }
-  }
-
-  private hitTestBranch(
-    clientX: number,
-    clientY: number,
-    isTouch: boolean,
-  ): { familyId: string; touchSign: number } | null {
-    const rect = this.canvas.getBoundingClientRect();
-    const viewW = rect.width || window.innerWidth;
-    const viewH = rect.height || window.innerHeight;
-    const minDim = Math.min(viewW, viewH);
-    const { cx, cy, baseR } = this.getRingMetrics(viewW, viewH);
-
-    const mx = clientX - rect.left;
-    const my = clientY - rect.top;
-
-    let bestId: string | null = null;
-    let bestDist = Infinity;
-    let bestSign = 1;
-
-    for (const [fid, br] of this.branches.entries()) {
-      if (br.releasing || br.gen1Growth < 0.15) continue;
-      const cosA = Math.cos(br.currentAngle);
-      const sinA = Math.sin(br.currentAngle);
-      const kx = cx + cosA * baseR;
-      const ky = cy + sinA * baseR;
-
-      // Branch capsule extends from knot outward along br.currentAngle
-      const reach =
-        minDim * (0.09 + br.gen2Growth * 0.095 + br.gen3Growth * 0.055);
-      const ex = kx + cosA * reach;
-      const ey = ky + sinA * reach;
-
-      const vx = ex - kx;
-      const vy = ey - ky;
-      const lenSq = Math.max(1, vx * vx + vy * vy);
-      const tProj = Math.max(0, Math.min(1, ((mx - kx) * vx + (my - ky) * vy) / lenSq));
-      const closestX = kx + vx * tProj;
-      const closestY = ky + vy * tProj;
-      const dist = Math.hypot(mx - closestX, my - closestY);
-      const hitThreshold = isTouch
-        ? Math.max(62, minDim * 0.095)
-        : Math.max(46, minDim * (0.056 + br.gen2Growth * 0.025));
-
-      if (dist <= hitThreshold && dist < bestDist) {
-        bestDist = dist;
-        bestId = fid;
-        const cross = cosA * (my - ky) - sinA * (mx - kx);
-        bestSign = cross >= 0 ? -1 : 1;
-      }
-    }
-
-    return bestId ? { familyId: bestId, touchSign: bestSign } : null;
-  }
-
-  /**
-   * Synchronous mobile tap handler: highlights a tapped branch, gently sways it,
-   * and triggers the hover callback immediately inside the touch gesture (so iOS/Android
-   * Web Audio plays reliably). Tapping the same branch again or empty space clears it.
-   */
-  public handleTouchTap(clientX: number, clientY: number): boolean {
-    if (this.dissolving) {
-      this.clearTouchPin();
-      return false;
-    }
-
-    const hit = this.hitTestBranch(clientX, clientY, true);
-    if (!hit) {
-      this.clearTouchPin();
-      return false;
-    }
-
-    if (this.pinnedTouchFamilyId === hit.familyId) {
-      this.clearTouchPin();
-      return false;
-    }
-
-    const br = this.branches.get(hit.familyId);
-    if (!br) {
-      this.clearTouchPin();
-      return false;
-    }
-
-    this.pinnedTouchFamilyId = hit.familyId;
-    this.hoveredFamilyId = hit.familyId;
-    br.touchVel += hit.touchSign * 2.8;
-    this.onHoverBranchCallback?.({
-      familyId: br.familyId,
-      colorRgb: br.color1,
-      colorCss: `rgb(${br.color1[0]}, ${br.color1[1]}, ${br.color1[2]})`,
-    });
-    return true;
   }
 
   /**
@@ -708,14 +607,12 @@ export class NebulaRenderer {
     this.dissolving = true;
     this.dissolveProgress = 0.0;
     this.dissolveDuration = durationSec;
-    this.pinnedTouchFamilyId = null;
   }
 
   public resetToCleanWhite(): void {
     this.wordNodes = [];
     this.branches.clear();
     this.pulses = [];
-    this.pinnedTouchFamilyId = null;
     if (this.hoveredFamilyId !== null) {
       this.hoveredFamilyId = null;
       this.onHoverBranchCallback?.(null);
@@ -803,22 +700,49 @@ export class NebulaRenderer {
     }
 
     // Hit-test pointer against active branch knots & outward limb capsules
-    // (or preserve pinned mobile touch selection until toggled/cleared)
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const viewW = this.canvas.width / dpr;
+    const viewH = this.canvas.height / dpr;
+    const minDim = Math.min(viewW, viewH);
+    const { cx, cy, baseR } = this.getRingMetrics(viewW, viewH);
+
     let nextHoveredId: string | null = null;
+    let bestDist = Infinity;
     let touchSign = 1;
 
-    if (this.pinnedTouchFamilyId !== null) {
-      const pinned = this.branches.get(this.pinnedTouchFamilyId);
-      if (pinned && !pinned.releasing && !this.dissolving) {
-        nextHoveredId = this.pinnedTouchFamilyId;
-      } else {
-        this.pinnedTouchFamilyId = null;
-      }
-    } else if (this.pointerX !== null && this.pointerY !== null && !this.dissolving) {
-      const hit = this.hitTestBranch(this.pointerX, this.pointerY, false);
-      if (hit) {
-        nextHoveredId = hit.familyId;
-        touchSign = hit.touchSign;
+    if (this.pointerX !== null && this.pointerY !== null && !this.dissolving) {
+      const mx = this.pointerX;
+      const my = this.pointerY;
+
+      for (const [fid, br] of this.branches.entries()) {
+        if (br.releasing || br.gen1Growth < 0.15) continue;
+        const cosA = Math.cos(br.currentAngle);
+        const sinA = Math.sin(br.currentAngle);
+        const kx = cx + cosA * baseR;
+        const ky = cy + sinA * baseR;
+
+        // Branch capsule extends from knot outward along br.currentAngle
+        const reach =
+          minDim * (0.085 + br.gen2Growth * 0.095 + br.gen3Growth * 0.055);
+        const ex = kx + cosA * reach;
+        const ey = ky + sinA * reach;
+
+        const vx = ex - kx;
+        const vy = ey - ky;
+        const lenSq = Math.max(1, vx * vx + vy * vy);
+        const tProj = Math.max(0, Math.min(1, ((mx - kx) * vx + (my - ky) * vy) / lenSq));
+        const closestX = kx + vx * tProj;
+        const closestY = ky + vy * tProj;
+        const dist = Math.hypot(mx - closestX, my - closestY);
+        const hitThreshold = Math.max(46, minDim * (0.056 + br.gen2Growth * 0.025));
+
+        if (dist <= hitThreshold && dist < bestDist) {
+          bestDist = dist;
+          nextHoveredId = fid;
+          // Determine tangential side of cursor relative to branch so it sways gently away from touch
+          const cross = cosA * (my - ky) - sinA * (mx - kx);
+          touchSign = cross >= 0 ? -1 : 1;
+        }
       }
     }
 

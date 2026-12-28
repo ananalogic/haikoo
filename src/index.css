@@ -101,16 +101,3 @@
   background: #2d2d2d;
   border: none;
 }
-
-/* Mobile-only placement: position Preserve / Dissolve / New Poem directly underneath the ink circle & bottom branches */
-@media (max-width: 639px) {
-  .mobile-under-circle-actions {
-    position: fixed;
-    left: 0;
-    right: 0;
-    top: min(
-      calc(50% + 40.5vmin + 86px),
-      calc(100dvh - 76px - env(safe-area-inset-bottom, 0px))
-    );
-  }
-}
