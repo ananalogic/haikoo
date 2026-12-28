@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveDrawer } from './components/ArchiveDrawer';
+import { GuideModal } from './components/GuideModal';
 import { ShareModal } from './components/ShareModal';
 import { DissolveParticleSystem, type GlyphSnapshot } from './engine/dissolveParticles';
 import { lookupLexiconFamily, PHRASE_FAMILIES, type ConceptualFamilyId } from './engine/lexicon';
@@ -116,6 +117,7 @@ export const App: React.FC = () => {
   const [savedPoems, setSavedPoems] = useState<SavedHaiku[]>(() => loadSavedHaikus());
   const [isArchiveOpen, setIsArchiveOpen] = useState<boolean>(false);
   const [isShareOpen, setIsShareOpen] = useState<boolean>(false);
+  const [isGuideOpen, setIsGuideOpen] = useState<boolean>(false);
   const [isDissolving, setIsDissolving] = useState<boolean>(false);
   const [hoveredBranch, setHoveredBranch] = useState<HoveredBranchInfo | null>(null);
   const [restoredSeeds, setRestoredSeeds] = useState<NebulaCloudSeed[] | null>(null);
@@ -218,7 +220,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
-      if (isArchiveOpen || isShareOpen || isDissolving) {
+      if (isArchiveOpen || isShareOpen || isGuideOpen || isDissolving) {
         rendererRef.current?.setPointerPosition(null, null);
         return;
       }
@@ -227,7 +229,7 @@ export const App: React.FC = () => {
     const handlePointerDown = (e: PointerEvent) => {
       if (e.pointerType !== 'touch') return;
       unlockAudioOnGesture();
-      if (isArchiveOpen || isShareOpen || isDissolving) {
+      if (isArchiveOpen || isShareOpen || isGuideOpen || isDissolving) {
         rendererRef.current?.clearTouchPin();
         return;
       }
@@ -252,7 +254,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('mouseleave', handlePointerLeave);
     };
-  }, [isArchiveOpen, isShareOpen, isDissolving]);
+  }, [isArchiveOpen, isShareOpen, isGuideOpen, isDissolving]);
 
   // Sync ring seeds to renderer (using stored snapshot when viewing an archived poem)
   // and signal new/expanded category branches with low hum + highlight ripple
@@ -727,20 +729,35 @@ export const App: React.FC = () => {
           </svg>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsArchiveOpen(true)}
-          aria-label="Open Living Branches archive"
-          className="pointer-events-auto group flex items-center gap-2 sm:gap-2.5 px-3 sm:px-3.5 py-2 sm:py-1.5 rounded-full text-[11px] sm:text-xs tracking-[0.12em] uppercase text-neutral-600 bg-white/75 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
-        >
-          <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-indigo-900 via-amber-400 to-cyan-400 opacity-80 group-hover:scale-110 transition-transform" />
-          <span>Living Branches</span>
-          {savedPoems.length > 0 && (
-            <span className="font-mono-num text-[10px] opacity-65">
-              {savedPoems.length}
-            </span>
-          )}
-        </button>
+        <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
+          <button
+            type="button"
+            onClick={() => {
+              rendererRef.current?.clearTouchPin();
+              setIsGuideOpen(true);
+            }}
+            aria-label="A Note on Haiko"
+            data-testid="guide-button"
+            className="whitespace-nowrap px-2.5 sm:px-3.5 py-2 sm:py-1.5 rounded-full text-[10px] sm:text-xs tracking-[0.1em] sm:tracking-[0.12em] uppercase text-neutral-500 hover:text-neutral-800 bg-white/75 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
+          >
+            A Note on Haiko
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsArchiveOpen(true)}
+            aria-label="Open Living Branches archive"
+            className="whitespace-nowrap group flex items-center gap-1.5 sm:gap-2.5 px-2.5 sm:px-3.5 py-2 sm:py-1.5 rounded-full text-[10px] sm:text-xs tracking-[0.1em] sm:tracking-[0.12em] uppercase text-neutral-600 bg-white/75 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
+          >
+            <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-indigo-900 via-amber-400 to-cyan-400 opacity-80 group-hover:scale-110 transition-transform" />
+            <span>Living Branches</span>
+            {savedPoems.length > 0 && (
+              <span className="font-mono-num text-[10px] opacity-65">
+                {savedPoems.length}
+              </span>
+            )}
+          </button>
+        </div>
       </header>
 
       {/* Layer 2: Centered Haiku Writing & Engraved Presentation Stage */}
@@ -1065,6 +1082,12 @@ export const App: React.FC = () => {
         createdAt={engravedTimestamp}
         renderer={rendererRef.current}
         onClose={() => setIsShareOpen(false)}
+      />
+
+      {/* Layer 6: Minimal How-It-Works Guide Modal */}
+      <GuideModal
+        isOpen={isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
       />
     </div>
   );
