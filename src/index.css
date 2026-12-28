@@ -68,6 +68,17 @@
   animation: gentlePulse 2.6s ease-in-out infinite;
 }
 
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* Minimal custom range slider for Living Branches volume control */
 .haiko-volume-slider {
   -webkit-appearance: none;
