@@ -4,8 +4,9 @@ import {
   buildShareUrl,
   canvasToBlob,
   copyTextToClipboard,
+  getSafeExportDimensions,
   PRINT_FORMATS,
-  printArtworkAtFormat,
+  printCanvasAtFormat,
   renderHaikuExportCanvas,
   slugifyHaikuFilename,
   triggerBlobDownload,
@@ -162,18 +163,33 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     if (!renderer || isExporting) return;
     setIsExporting(true);
     try {
-      // Allow UI to show subtle busy state before rendering large 300 DPI canvas
-      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+      const { width, height } = getSafeExportDimensions(activeSpec);
       const canvas = renderHaikuExportCanvas(renderer, {
         lines,
         formattedDate,
-        width: activeSpec.widthPx,
-        height: activeSpec.heightPx,
+        width,
+        height,
         ringRadiusRatio: activeSpec.ringRadiusRatio,
         centerYRatio: activeSpec.centerYRatio,
       });
       const blob = await canvasToBlob(canvas);
       const filename = slugifyHaikuFilename(lines, `${activeSpec.id}-300dpi`);
+
+      // On mobile browsers where file sharing is supported, open native Save/Share sheet
+      const isMobile = window.matchMedia?.('(pointer: coarse)').matches;
+      if (isMobile && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+        const file = new File([blob], filename, { type: 'image/png' });
+        if (navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({ title: `haiko — ${activeSpec.label}`, files: [file] });
+            showFeedback(`${activeSpec.label} ready`);
+            return;
+          } catch (err) {
+            if (err instanceof Error && err.name === 'AbortError') return;
+          }
+        }
+      }
+
       triggerBlobDownload(blob, filename);
       showFeedback(`${activeSpec.label} 300 DPI PNG saved`);
     } finally {
@@ -181,24 +197,20 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     }
   };
 
-  const handlePrintPdf = async () => {
+  const handlePrintPdf = () => {
     if (!renderer || isExporting) return;
-    setIsExporting(true);
-    try {
-      await new Promise((resolve) => window.requestAnimationFrame(resolve));
-      const canvas = renderHaikuExportCanvas(renderer, {
-        lines,
-        formattedDate,
-        width: activeSpec.widthPx,
-        height: activeSpec.heightPx,
-        ringRadiusRatio: activeSpec.ringRadiusRatio,
-        centerYRatio: activeSpec.centerYRatio,
-      });
-      const dataUrl = canvas.toDataURL('image/png');
-      printArtworkAtFormat(dataUrl, activeSpec, `haiko — ${activeSpec.label}`);
-    } finally {
-      setIsExporting(false);
-    }
+    // Render and invoke top-level window.print() synchronously inside the tap gesture
+    // so mobile Safari / Chrome immediately opens the native Print / Save-as-PDF sheet
+    const { width, height } = getSafeExportDimensions(activeSpec);
+    const canvas = renderHaikuExportCanvas(renderer, {
+      lines,
+      formattedDate,
+      width,
+      height,
+      ringRadiusRatio: activeSpec.ringRadiusRatio,
+      centerYRatio: activeSpec.centerYRatio,
+    });
+    printCanvasAtFormat(canvas, activeSpec);
   };
 
   return (

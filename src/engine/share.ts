@@ -369,85 +369,107 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 /**
- * Opens the system print dialog pre-sized to the chosen A5 / A4 / A3 / Square paper format
- * using an isolated hidden iframe so the live app UI is untouched.
+ * Computes safe export pixel dimensions for the selected format.
+ * Mobile Safari enforces a ~16.7 MP canvas ceiling; scaling down gently on coarse-pointer
+ * mobile devices keeps A3 razor-sharp (~254 DPI) without hitting Safari's OOM cap.
  */
-export function printArtworkAtFormat(
-  dataUrl: string,
+export function getSafeExportDimensions(spec: PrintFormatSpec): {
+  width: number;
+  height: number;
+} {
+  const isMobileDevice =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 640);
+  const maxPixels = isMobileDevice ? 13_000_000 : 22_000_000;
+  const totalPixels = spec.widthPx * spec.heightPx;
+  if (totalPixels <= maxPixels) {
+    return { width: spec.widthPx, height: spec.heightPx };
+  }
+  const scale = Math.sqrt(maxPixels / totalPixels);
+  return {
+    width: Math.round(spec.widthPx * scale),
+    height: Math.round(spec.heightPx * scale),
+  };
+}
+
+/**
+ * Triggers top-level `window.print()` synchronously using a temporary `@media print`
+ * container holding the already-rendered canvas. Works reliably on iOS Safari,
+ * Android Chrome, and Desktop browsers (unlike hidden 0x0 iframes, which mobile ignores).
+ */
+export function printCanvasAtFormat(
+  canvas: HTMLCanvasElement,
   spec: PrintFormatSpec,
-  title: string,
 ): void {
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  iframe.setAttribute('aria-hidden', 'true');
-  document.body.appendChild(iframe);
+  const existingRoot = document.getElementById('haiko-print-root');
+  existingRoot?.remove();
+  const existingStyle = document.getElementById('haiko-print-style');
+  existingStyle?.remove();
 
-  const doc = iframe.contentWindow?.document;
-  if (!doc || !iframe.contentWindow) {
-    document.body.removeChild(iframe);
-    return;
-  }
-
-  doc.open();
-  doc.write(`<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>${title.replace(/</g, '&lt;')}</title>
-    <style>
-      @page {
-        size: ${spec.cssPageSize};
-        margin: 0;
-      }
-      html, body {
-        margin: 0;
-        padding: 0;
-        width: 100%;
-        height: 100%;
-        background: #ffffff;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-      img {
-        display: block;
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
-      }
-    </style>
-  </head>
-  <body>
-    <img src="${dataUrl}" alt="haiko print" />
-  </body>
-</html>`);
-  doc.close();
-
-  const cleanup = () => {
-    window.setTimeout(() => {
-      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-    }, 600);
-  };
-
-  const triggerPrint = () => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } finally {
-      cleanup();
+  const style = document.createElement('style');
+  style.id = 'haiko-print-style';
+  style.textContent = `
+    @page {
+      size: ${spec.cssPageSize};
+      margin: 0;
     }
+    #haiko-print-root {
+      display: none;
+    }
+    @media print {
+      html, body {
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+      }
+      body > *:not(#haiko-print-root) {
+        display: none !important;
+      }
+      #haiko-print-root {
+        display: flex !important;
+        position: fixed !important;
+        inset: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+        background: #ffffff !important;
+        align-items: center !important;
+        justify-content: center !important;
+        z-index: 999999 !important;
+      }
+      #haiko-print-root canvas {
+        display: block !important;
+        max-width: 100% !important;
+        max-height: 100% !important;
+        width: auto !important;
+        height: auto !important;
+        object-fit: contain !important;
+      }
+    }
+  `;
+
+  const root = document.createElement('div');
+  root.id = 'haiko-print-root';
+  root.setAttribute('aria-hidden', 'true');
+  root.appendChild(canvas);
+
+  document.head.appendChild(style);
+  document.body.appendChild(root);
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    window.removeEventListener('afterprint', cleanup);
+    root.remove();
+    style.remove();
   };
 
-  const img = doc.querySelector('img');
-  if (img && !img.complete) {
-    img.onload = triggerPrint;
-    img.onerror = cleanup;
-  } else {
-    window.setTimeout(triggerPrint, 80);
-  }
+  window.addEventListener('afterprint', cleanup, { once: true });
+  // Fallback cleanup for mobile browsers that don't fire afterprint reliably
+  window.setTimeout(cleanup, 60_000);
+
+  window.print();
 }
