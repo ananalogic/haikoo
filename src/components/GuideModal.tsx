@@ -94,7 +94,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
       aria-hidden={!isOpen}
       aria-label="A Note on Haiko"
     >
-      {/* Top header keeping the quiet haiko mark and close action */}
+      {/* Top header keeping the quiet haiko mark */}
       <div
         style={{ paddingTop: 'max(1.15rem, env(safe-area-inset-top))' }}
         className="fixed top-0 left-0 right-0 z-20 flex items-center justify-between px-4 sm:px-10 pb-4 pointer-events-none"
@@ -125,30 +125,11 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             <path d="M 79.1 10.9 A 6.9 6.9 0 1 1 71.1 10.9" />
           </svg>
         </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close A Note on Haiko"
-          className="pointer-events-auto p-2 rounded-full text-[#919191] hover:text-[#2D2D2D] hover:bg-neutral-900/5 transition-colors cursor-pointer"
-        >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          >
-            <path d="M18 6L6 18M6 6l12 12" />
-          </svg>
-        </button>
       </div>
 
-      {/* Centered Dynamic Open-Circle Onboarding Wheel */}
-      <div className="w-full h-full flex items-center justify-center px-5 pb-14 sm:pb-0">
-        <div className="relative w-[min(86vw,340px)] h-[min(86vw,340px)] sm:w-[min(72vh,460px)] sm:h-[min(72vh,460px)] flex items-center justify-center">
+      {/* Centered Dynamic Open-Circle Onboarding Wheel (30% larger) */}
+      <div className="w-full h-full flex items-center justify-center px-3 sm:px-6 pb-16 sm:pb-0">
+        <div className="relative w-[min(92vw,420px)] h-[min(92vw,420px)] sm:w-[min(78vh,600px)] sm:h-[min(78vh,600px)] flex items-center justify-center">
           {/* Open-top circle track + smooth clockwise stepping-stone progress arc */}
           <svg
             viewBox="0 0 420 420"
@@ -160,7 +141,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
               d={OPEN_ARC_PATH}
               fill="none"
               stroke="#E3E3E3"
-              strokeWidth="1.35"
+              strokeWidth="1.25"
               strokeLinecap="round"
             />
             {/* Dynamic clockwise stepping-stone progress arc */}
@@ -168,7 +149,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
               d={OPEN_ARC_PATH}
               fill="none"
               stroke="#767676"
-              strokeWidth="1.95"
+              strokeWidth="1.85"
               strokeLinecap="round"
               strokeDasharray={ARC_LENGTH}
               strokeDashoffset={dashOffset}
@@ -178,27 +159,27 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             />
           </svg>
 
-          {/* Centered onboarding copy & controls inside the circle */}
-          <div className="relative z-10 w-[78%] sm:w-[76%] flex flex-col items-center text-center">
+          {/* Centered onboarding copy & home-style pill buttons inside the circle */}
+          <div className="relative z-10 w-[80%] sm:w-[78%] flex flex-col items-center text-center">
             <div
               key={stepIndex}
               className="flex flex-col items-center animate-[fadeIn_900ms_ease-in-out]"
             >
-              <h2 className="text-[11px] sm:text-[13px] uppercase tracking-[0.2em] font-normal text-[#2D2D2D]">
+              <h2 className="text-[13px] sm:text-[17px] uppercase tracking-[0.22em] font-normal text-[#2D2D2D]">
                 {currentStep.title}
               </h2>
-              <p className="mt-3 sm:mt-4 text-[12px] sm:text-[13.5px] leading-relaxed text-[#818181] max-w-[260px] sm:max-w-[300px]">
+              <p className="mt-3.5 sm:mt-5 text-[14px] sm:text-[17px] leading-relaxed text-[#818181] max-w-[275px] sm:max-w-[400px]">
                 {currentStep.body}
               </p>
             </div>
 
-            {/* Write a poem + Next buttons inside the circle */}
-            <div className="mt-7 sm:mt-10 flex items-center justify-center gap-2.5 sm:gap-3.5">
+            {/* Home-style pill buttons inside the circle */}
+            <div className="mt-8 sm:mt-12 flex items-center justify-center gap-3 sm:gap-3.5">
               <button
                 type="button"
                 onClick={onClose}
                 data-testid="guide-write-button"
-                className="px-4 sm:px-5 py-2 rounded-full text-[11px] sm:text-[12px] tracking-[0.06em] text-[#2D2D2D] bg-neutral-100/90 hover:bg-neutral-200/80 border border-neutral-900/[0.06] transition-colors duration-300 cursor-pointer"
+                className="px-4.5 sm:px-5 py-2.5 sm:py-2 rounded-full text-[11px] sm:text-xs uppercase tracking-[0.18em] text-neutral-500 hover:text-neutral-800 bg-white/85 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
               >
                 Write a poem
               </button>
@@ -206,7 +187,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
                 type="button"
                 onClick={handleNext}
                 data-testid="guide-next-button"
-                className="px-5 sm:px-6 py-2 rounded-full text-[11px] sm:text-[12px] tracking-[0.06em] text-[#2D2D2D] bg-neutral-100/90 hover:bg-neutral-200/80 border border-neutral-900/[0.06] transition-colors duration-300 cursor-pointer"
+                className="px-5 sm:px-6 py-2.5 sm:py-2 rounded-full text-[11px] sm:text-xs uppercase tracking-[0.18em] text-neutral-600 hover:text-neutral-900 bg-white/85 backdrop-blur-md border border-neutral-900/14 hover:border-neutral-900/30 transition-all duration-300 cursor-pointer"
               >
                 {isLastStep ? 'Start over' : 'Next'}
               </button>
