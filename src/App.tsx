@@ -479,6 +479,37 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleShareArchivedPoem = (poem: SavedHaiku) => {
+    if (isDissolving) return;
+
+    const seedsToRestore =
+      poem.cloudSeeds && poem.cloudSeeds.length > 0
+        ? poem.cloudSeeds
+        : extractHaikuVisualState(poem.lines, {
+            includeActiveWord: true,
+            masterSeed: poem.masterSeed,
+            isCommitted: true,
+          }).seeds;
+
+    clearShareHashFromUrl();
+    setIsArchiveOpen(false);
+    setMasterSeed(poem.masterSeed);
+    setRestoredSeeds(seedsToRestore);
+    setLines([...poem.lines] as HaikuLines);
+    setEngravedTimestamp(poem.createdAt);
+    setActivePoemId(poem.id);
+    setMode('engraved');
+
+    const renderer = rendererRef.current;
+    if (renderer) {
+      renderer.resetToCleanWhite();
+      renderer.setSafeZone(false, true);
+      renderer.syncSeeds(seedsToRestore, true);
+    }
+
+    setIsShareOpen(true);
+  };
+
   const handleDeleteArchivedPoem = (id: string) => {
     const updated = deleteHaikuFromArchive(id);
     setSavedPoems(updated);
@@ -1021,6 +1052,7 @@ export const App: React.FC = () => {
         activePoemId={activePoemId}
         onClose={() => setIsArchiveOpen(false)}
         onSelectPoem={handleSelectArchivedPoem}
+        onSharePoem={handleShareArchivedPoem}
         onDeletePoem={handleDeleteArchivedPoem}
       />
 

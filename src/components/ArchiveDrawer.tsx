@@ -8,6 +8,7 @@ interface ArchiveDrawerProps {
   activePoemId: string | null;
   onClose: () => void;
   onSelectPoem: (poem: SavedHaiku) => void;
+  onSharePoem: (poem: SavedHaiku) => void;
   onDeletePoem: (id: string) => void;
 }
 
@@ -73,6 +74,7 @@ interface ArchivePoemCardProps {
   poem: SavedHaiku;
   isSelected: boolean;
   onSelect: (poem: SavedHaiku) => void;
+  onShare: (poem: SavedHaiku) => void;
   onDelete: (id: string) => void;
 }
 
@@ -80,6 +82,7 @@ const ArchivePoemCard: React.FC<ArchivePoemCardProps> = ({
   poem,
   isSelected,
   onSelect,
+  onShare,
   onDelete,
 }) => {
   const [phase, setPhase] = useState<DeletePhase>('idle');
@@ -399,10 +402,36 @@ const ArchivePoemCard: React.FC<ArchivePoemCardProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] text-neutral-400/80 font-mono-num tracking-wider">
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] text-neutral-400/80 font-mono-num tracking-wider mr-1">
                 {poem.syllables.join('·')}
               </span>
+              <button
+                type="button"
+                aria-label="Share or print saved haiku"
+                title="Share or print"
+                data-testid={`share-poem-${poem.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (phase === 'idle') onShare(poem);
+                }}
+                className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all cursor-pointer opacity-55 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-900/6"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                  <polyline points="16 6 12 2 8 6" />
+                  <line x1="12" y1="2" x2="12" y2="15" />
+                </svg>
+              </button>
               <button
                 type="button"
                 aria-label="Hold 2 seconds to delete saved haiku"
@@ -509,6 +538,7 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
   activePoemId,
   onClose,
   onSelectPoem,
+  onSharePoem,
   onDeletePoem,
 }) => {
   const [volume, setVolume] = useState<number>(() => getMasterVolume());
@@ -666,6 +696,7 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
                 poem={poem}
                 isSelected={poem.id === activePoemId}
                 onSelect={onSelectPoem}
+                onShare={onSharePoem}
                 onDelete={onDeletePoem}
               />
             ))
