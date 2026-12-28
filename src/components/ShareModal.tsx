@@ -176,7 +176,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       const blob = await canvasToBlob(canvas);
       const filename = slugifyHaikuFilename(lines, `${activeSpec.id}-300dpi`);
       triggerBlobDownload(blob, filename);
-      showFeedback(`${activeSpec.label} 300 DPI PNG saved`);
+      showFeedback(`${activeSpec.label} image saved`);
     } finally {
       setIsExporting(false);
     }
@@ -441,7 +441,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                 data-testid="print-download-png"
                 className="px-4 py-2.5 rounded-full text-[11px] uppercase tracking-[0.14em] text-neutral-800 bg-white border border-neutral-900/20 hover:border-neutral-900/45 transition-all cursor-pointer disabled:opacity-50"
               >
-                {isExporting ? 'Rendering…' : 'Save 300 DPI'}
+                {isExporting ? 'Saving…' : 'Save Image'}
               </button>
               <button
                 type="button"
