@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { NebulaRenderer } from '../engine/nebulaRenderer';
 import {
   buildShareUrl,
+  buildSinglePagePdfBlob,
   canvasToBlob,
   copyTextToClipboard,
   getSafeExportDimensions,
@@ -197,10 +198,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     }
   };
 
-  const handlePrintPdf = () => {
+  const handlePrintPdf = async () => {
     if (!renderer || isExporting) return;
-    // Render and invoke top-level window.print() synchronously inside the tap gesture
-    // so mobile Safari / Chrome immediately opens the native Print / Save-as-PDF sheet
+    const isMobile =
+      window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 640;
+
     const { width, height } = getSafeExportDimensions(activeSpec);
     const canvas = renderHaikuExportCanvas(renderer, {
       lines,
@@ -210,7 +212,44 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       ringRadiusRatio: activeSpec.ringRadiusRatio,
       centerYRatio: activeSpec.centerYRatio,
     });
-    printCanvasAtFormat(canvas, activeSpec);
+
+    if (!isMobile) {
+      // Desktop: open native print dialog pre-sized to A5 / A4 / A3 / Square
+      printCanvasAtFormat(canvas, activeSpec);
+      return;
+    }
+
+    // Mobile: build a real physical-size PDF (A5 / A4 / A3 / Square) and open the native
+    // Share/Print sheet (or PDF download) since many mobile browsers no-op window.print()
+    setIsExporting(true);
+    try {
+      const pdfBlob = buildSinglePagePdfBlob(canvas, activeSpec);
+      const filename = slugifyHaikuFilename(lines, activeSpec.id, 'pdf');
+
+      if (
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function'
+      ) {
+        const pdfFile = new File([pdfBlob], filename, { type: 'application/pdf' });
+        if (navigator.canShare({ files: [pdfFile] })) {
+          try {
+            await navigator.share({
+              title: `haiko — ${activeSpec.label} Print`,
+              files: [pdfFile],
+            });
+            showFeedback(`${activeSpec.label} PDF ready`);
+            return;
+          } catch (err) {
+            if (err instanceof Error && err.name === 'AbortError') return;
+          }
+        }
+      }
+
+      triggerBlobDownload(pdfBlob, filename);
+      showFeedback(`${activeSpec.label} PDF saved`);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (

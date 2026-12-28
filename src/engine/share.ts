@@ -8,6 +8,8 @@ export interface PrintFormatSpec {
   label: string;
   subtitle: string;
   dimensionsMm: string;
+  widthMm: number;
+  heightMm: number;
   widthPx: number; // 300 DPI
   heightPx: number; // 300 DPI
   cssPageSize: string;
@@ -21,6 +23,8 @@ export const PRINT_FORMATS: readonly PrintFormatSpec[] = [
     label: 'A5',
     subtitle: 'Card / Small Frame',
     dimensionsMm: '148 × 210 mm',
+    widthMm: 148,
+    heightMm: 210,
     widthPx: 1748,
     heightPx: 2480,
     cssPageSize: '148mm 210mm',
@@ -32,6 +36,8 @@ export const PRINT_FORMATS: readonly PrintFormatSpec[] = [
     label: 'A4',
     subtitle: 'Standard Print',
     dimensionsMm: '210 × 297 mm',
+    widthMm: 210,
+    heightMm: 297,
     widthPx: 2480,
     heightPx: 3508,
     cssPageSize: 'A4 portrait',
@@ -43,6 +49,8 @@ export const PRINT_FORMATS: readonly PrintFormatSpec[] = [
     label: 'A3',
     subtitle: 'Wall Poster',
     dimensionsMm: '297 × 420 mm',
+    widthMm: 297,
+    heightMm: 420,
     widthPx: 3508,
     heightPx: 4961,
     cssPageSize: 'A3 portrait',
@@ -54,6 +62,8 @@ export const PRINT_FORMATS: readonly PrintFormatSpec[] = [
     label: 'Square',
     subtitle: 'Gallery Print',
     dimensionsMm: '200 × 200 mm',
+    widthMm: 200,
+    heightMm: 200,
     widthPx: 2362,
     heightPx: 2362,
     cssPageSize: '200mm 200mm',
@@ -308,7 +318,92 @@ export function renderHaikuExportCanvas(
   return canvas;
 }
 
-export function slugifyHaikuFilename(lines: HaikuLines, suffix: string): string {
+/**
+ * Builds a valid, 100% offline single-page PDF (`%PDF-1.4`) sized to the exact physical
+ * millimeter dimensions (A5 / A4 / A3 / Square) embedding the high-res canvas as JPEG.
+ */
+export function buildSinglePagePdfBlob(
+  canvas: HTMLCanvasElement,
+  spec: PrintFormatSpec,
+): Blob {
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+  const base64 = dataUrl.split(',')[1] ?? '';
+  const binary = atob(base64);
+  const jpegBytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    jpegBytes[i] = binary.charCodeAt(i);
+  }
+
+  const mmToPt = 72 / 25.4;
+  const pageW = (spec.widthMm * mmToPt).toFixed(2);
+  const pageH = (spec.heightMm * mmToPt).toFixed(2);
+  const imgW = canvas.width;
+  const imgH = canvas.height;
+
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+
+  const pushBytes = (bytes: Uint8Array) => {
+    chunks.push(bytes);
+    offset += bytes.length;
+  };
+  const pushStr = (str: string) => pushBytes(encoder.encode(str));
+
+  // PDF header + binary marker
+  pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+
+  const offsets: number[] = [0];
+
+  // 1: Catalog
+  offsets.push(offset);
+  pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+  // 2: Pages
+  offsets.push(offset);
+  pushStr('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+
+  // 3: Page with exact physical MediaBox
+  offsets.push(offset);
+  pushStr(
+    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`,
+  );
+
+  // 4: Embedded high-res JPEG XObject
+  offsets.push(offset);
+  pushStr(
+    `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${imgW} /Height ${imgH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`,
+  );
+  pushBytes(jpegBytes);
+  pushStr('\nendstream\nendobj\n');
+
+  // 5: Content stream placing image edge-to-edge on the page
+  const contentStream = `q ${pageW} 0 0 ${pageH} 0 0 cm /Im0 Do Q\n`;
+  offsets.push(offset);
+  pushStr(
+    `5 0 obj\n<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`,
+  );
+
+  // Cross-reference table
+  const xrefOffset = offset;
+  pushStr(`xref\n0 ${offsets.length}\n`);
+  pushStr('0000000000 65535 f \n');
+  for (let i = 1; i < offsets.length; i++) {
+    pushStr(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  }
+
+  pushStr(
+    `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
+  );
+
+  return new Blob(chunks as BlobPart[], { type: 'application/pdf' });
+}
+
+export function slugifyHaikuFilename(
+  lines: HaikuLines,
+  suffix: string,
+  ext: 'png' | 'pdf' = 'png',
+): string {
   const firstWords = lines
     .join(' ')
     .toLowerCase()
@@ -317,7 +412,7 @@ export function slugifyHaikuFilename(lines: HaikuLines, suffix: string): string 
     .split(/\s+/)
     .slice(0, 4)
     .join('-');
-  return `haiko-${firstWords || 'poem'}-${suffix}.png`;
+  return `haiko-${firstWords || 'poem'}-${suffix}.${ext}`;
 }
 
 export function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
