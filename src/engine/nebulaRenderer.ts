@@ -371,22 +371,24 @@ export class NebulaRenderer {
     baseR: number;
     baseReach: number;
     unit: number;
+    isMobile: boolean;
   } {
     const minDim = Math.min(viewW, viewH);
-    const isPortraitMobile = viewW < 560 && viewW < viewH;
-    // Keep a mathematically true 1:1 circle sized cleanly inside mobile portrait viewports
-    // with balanced side margins for outward category branches
-    const baseR = isPortraitMobile
-      ? minDim * 0.38
+    const isMobile = viewW < 640;
+    // On mobile, keep the ring smaller and cleanly contained in the center of the screen
+    // with generous margins on all sides so it reads as a true circle and branches never clip the edges
+    const baseR = isMobile
+      ? minDim * 0.305
       : minDim * (HEPTA_RING_RADIUS + 0.014);
-    const baseReach = isPortraitMobile ? minDim * 0.105 : minDim * 0.14;
-    const unit = Math.max(0.58, minDim / 780);
+    const baseReach = isMobile ? minDim * 0.086 : minDim * 0.14;
+    const unit = isMobile ? Math.max(0.46, minDim / 840) : Math.max(0.58, minDim / 780);
     return {
       cx: viewW * 0.5,
       cy: viewH * 0.5,
       baseR,
       baseReach,
       unit,
+      isMobile,
     };
   }
 
@@ -856,7 +858,7 @@ export class NebulaRenderer {
       return;
     }
 
-    const { cx, cy, baseR, baseReach, unit } = this.getRingMetrics(w, h);
+    const { cx, cy, baseR, baseReach, unit, isMobile } = this.getRingMetrics(w, h);
     const fadeOut = 1 - this.dissolveProgress;
     const dissolveExpand = this.dissolveProgress * this.dissolveProgress * minDim * 0.16;
 
@@ -870,11 +872,13 @@ export class NebulaRenderer {
     const preserveWaveAngle =
       HEPTA_START_ANGLE + preserveProgress * (HEPTA_END_ANGLE - HEPTA_START_ANGLE);
 
+    const waveScale = isMobile ? 0.45 : 1.0;
     const ringRadiusAt = (angle: number, strandOffset = 0): number => {
       const organicWave =
-        Math.sin(angle * 3.0 + elapsed * 0.48) * (4.2 * unit) +
-        Math.cos(angle * 5.0 - elapsed * 0.36) * (2.5 * unit) +
-        Math.sin(angle * 9.0 + elapsed * 0.65) * (1.2 * unit);
+        (Math.sin(angle * 3.0 + elapsed * 0.48) * (4.2 * unit) +
+          Math.cos(angle * 5.0 - elapsed * 0.36) * (2.5 * unit) +
+          Math.sin(angle * 9.0 + elapsed * 0.65) * (1.2 * unit)) *
+        waveScale;
       let preserveRipple = 0;
       if (preserveBreath > 0.001) {
         const angDist = Math.abs(angle - preserveWaveAngle);
