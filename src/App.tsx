@@ -1,9 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveDrawer } from './components/ArchiveDrawer';
+import { ShareModal } from './components/ShareModal';
 import { DissolveParticleSystem, type GlyphSnapshot } from './engine/dissolveParticles';
 import { lookupLexiconFamily, PHRASE_FAMILIES, type ConceptualFamilyId } from './engine/lexicon';
 import { NebulaRenderer, type HoveredBranchInfo } from './engine/nebulaRenderer';
 import { extractHaikuVisualState } from './engine/semantics';
+import {
+  clearShareHashFromUrl,
+  parseSharedHaikuFromHash,
+} from './engine/share';
 import {
   installMobileAudioUnlock,
   playBranchDing,
@@ -110,6 +115,7 @@ export const App: React.FC = () => {
 
   const [savedPoems, setSavedPoems] = useState<SavedHaiku[]>(() => loadSavedHaikus());
   const [isArchiveOpen, setIsArchiveOpen] = useState<boolean>(false);
+  const [isShareOpen, setIsShareOpen] = useState<boolean>(false);
   const [isDissolving, setIsDissolving] = useState<boolean>(false);
   const [hoveredBranch, setHoveredBranch] = useState<HoveredBranchInfo | null>(null);
   const [restoredSeeds, setRestoredSeeds] = useState<NebulaCloudSeed[] | null>(null);
@@ -212,7 +218,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
-      if (isArchiveOpen || isDissolving) {
+      if (isArchiveOpen || isShareOpen || isDissolving) {
         rendererRef.current?.setPointerPosition(null, null);
         return;
       }
@@ -221,7 +227,7 @@ export const App: React.FC = () => {
     const handlePointerDown = (e: PointerEvent) => {
       if (e.pointerType !== 'touch') return;
       unlockAudioOnGesture();
-      if (isArchiveOpen || isDissolving) {
+      if (isArchiveOpen || isShareOpen || isDissolving) {
         rendererRef.current?.clearTouchPin();
         return;
       }
@@ -246,7 +252,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('mouseleave', handlePointerLeave);
     };
-  }, [isArchiveOpen, isDissolving]);
+  }, [isArchiveOpen, isShareOpen, isDissolving]);
 
   // Sync ring seeds to renderer (using stored snapshot when viewing an archived poem)
   // and signal new/expanded category branches with low hum + highlight ripple
@@ -274,9 +280,45 @@ export const App: React.FC = () => {
     prevBranchCountsRef.current = nextCounts;
   }, [visualState, restoredSeeds, isDissolving, mode]);
 
-  // Focus first line on initial load
+  // Load shared haiku if opened via `#haiko=...` link, otherwise focus first line
   useEffect(() => {
-    inputRefs.current[0]?.focus();
+    const loadFromHash = (): boolean => {
+      const shared = parseSharedHaikuFromHash(window.location.hash);
+      if (!shared) return false;
+
+      const sharedVisual = extractHaikuVisualState(shared.lines, {
+        includeActiveWord: true,
+        masterSeed: shared.masterSeed,
+        isCommitted: true,
+      });
+
+      setIsArchiveOpen(false);
+      setIsShareOpen(false);
+      setMasterSeed(shared.masterSeed);
+      setRestoredSeeds(sharedVisual.seeds);
+      setLines(shared.lines);
+      setEngravedTimestamp(shared.createdAt);
+      setActivePoemId(null);
+      setMode('engraved');
+
+      const renderer = rendererRef.current;
+      if (renderer) {
+        renderer.resetToCleanWhite();
+        renderer.setSafeZone(false, false);
+        renderer.syncSeeds(sharedVisual.seeds, false);
+      }
+      return true;
+    };
+
+    if (!loadFromHash()) {
+      inputRefs.current[0]?.focus();
+    }
+
+    const handleHashChange = () => {
+      loadFromHash();
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
   const handleLineChange = (index: number, rawValue: string) => {
@@ -419,7 +461,9 @@ export const App: React.FC = () => {
             isCommitted: true,
           }).seeds;
 
+    clearShareHashFromUrl();
     setIsArchiveOpen(false);
+    setIsShareOpen(false);
     setMasterSeed(poem.masterSeed);
     setRestoredSeeds(seedsToRestore);
     setLines([...poem.lines] as HaikuLines);
@@ -531,6 +575,8 @@ export const App: React.FC = () => {
     }
 
     const glyphs = captureVisibleGlyphSnapshots();
+    clearShareHashFromUrl();
+    setIsShareOpen(false);
     setHoveredBranch(null);
     setIsDissolving(true);
 
@@ -918,6 +964,35 @@ export const App: React.FC = () => {
               </button>
             )}
 
+            {mode === 'engraved' && (
+              <button
+                type="button"
+                onClick={() => {
+                  rendererRef.current?.clearTouchPin();
+                  setIsShareOpen(true);
+                }}
+                data-testid="share-button"
+                className="flex items-center gap-2 px-4.5 py-2.5 sm:py-2 rounded-full text-[11px] sm:text-xs uppercase tracking-[0.18em] text-neutral-600 hover:text-neutral-900 bg-white/85 backdrop-blur-md border border-neutral-900/14 hover:border-neutral-900/30 transition-all duration-300 cursor-pointer"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                  <polyline points="16 6 12 2 8 6" />
+                  <line x1="12" y1="2" x2="12" y2="15" />
+                </svg>
+                <span>Share</span>
+              </button>
+            )}
+
             {(hasAnyContent || mode === 'engraved') && (
               <button
                 type="button"
@@ -947,6 +1022,17 @@ export const App: React.FC = () => {
         onClose={() => setIsArchiveOpen(false)}
         onSelectPoem={handleSelectArchivedPoem}
         onDeletePoem={handleDeleteArchivedPoem}
+      />
+
+      {/* Layer 5: Minimal Share & 300 DPI Print Modal */}
+      <ShareModal
+        isOpen={isShareOpen}
+        lines={lines}
+        formattedDate={formattedDate}
+        masterSeed={masterSeed}
+        createdAt={engravedTimestamp}
+        renderer={rendererRef.current}
+        onClose={() => setIsShareOpen(false)}
       />
     </div>
   );

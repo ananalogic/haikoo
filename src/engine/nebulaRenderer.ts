@@ -893,6 +893,42 @@ export class NebulaRenderer {
     }
   }
 
+  /**
+   * Renders the current Arrival liquid-ink ring & branches at arbitrary resolution
+   * (e.g. 300 DPI A5/A4/A3 print posters or social share PNGs) without hover halos or pulses.
+   */
+  public renderToCanvas(
+    targetCtx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    options?: { ringRadiusRatio?: number; centerYRatio?: number },
+  ): { cx: number; cy: number; baseR: number; unit: number } {
+    const elapsed = (performance.now() - this.startTime) / 1000;
+    const minDim = Math.min(width, height);
+    const ringRadiusRatio = options?.ringRadiusRatio ?? 0.31;
+    const centerYRatio = options?.centerYRatio ?? 0.485;
+    const baseR = minDim * ringRadiusRatio;
+    const baseReach = minDim * (ringRadiusRatio * 0.36);
+    const unit = Math.max(0.55, minDim / 780);
+    const cx = width * 0.5;
+    const cy = height * centerYRatio;
+
+    targetCtx.save();
+    targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+    this.drawArtwork(targetCtx, width, height, elapsed, {
+      cx,
+      cy,
+      baseR,
+      baseReach,
+      unit,
+      isMobile: false,
+      isExport: true,
+    });
+    targetCtx.restore();
+
+    return { cx, cy, baseR, unit };
+  }
+
   private render(elapsed: number): void {
     const ctx = this.ctx;
     if (!ctx) return;
@@ -915,10 +951,30 @@ export class NebulaRenderer {
     const h = this.cssHeight;
     const scaleX = this.canvas.width / w;
     const scaleY = this.canvas.height / h;
-    const minDim = Math.min(w, h);
 
     ctx.save();
     ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+    const metrics = this.getRingMetrics(w, h);
+    this.drawArtwork(ctx, w, h, elapsed, { ...metrics, isExport: false });
+    ctx.restore();
+  }
+
+  private drawArtwork(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    elapsed: number,
+    metrics: {
+      cx: number;
+      cy: number;
+      baseR: number;
+      baseReach: number;
+      unit: number;
+      isMobile: boolean;
+      isExport: boolean;
+    },
+  ): void {
+    const minDim = Math.min(w, h);
 
     // Pure clean white background
     ctx.globalCompositeOperation = 'source-over';
@@ -929,26 +985,27 @@ export class NebulaRenderer {
       .filter((n) => n.currentStrength > 0.02)
       .sort((a, b) => a.currentAngle - b.currentAngle);
 
-    if (activeNodes.length === 0 && this.pulses.length === 0) {
-      ctx.restore();
+    if (activeNodes.length === 0 && (metrics.isExport || this.pulses.length === 0)) {
       return;
     }
 
-    const { cx, cy, baseR, baseReach, unit, isMobile } = this.getRingMetrics(w, h);
-    const fadeOut = 1 - this.dissolveProgress;
-    const dissolveExpand = this.dissolveProgress * this.dissolveProgress * minDim * 0.16;
+    const { cx, cy, baseR, baseReach, unit, isMobile, isExport } = metrics;
+    const fadeOut = isExport ? 1 : 1 - this.dissolveProgress;
+    const dissolveExpand = isExport
+      ? 0
+      : this.dissolveProgress * this.dissolveProgress * minDim * 0.16;
 
     // Continuous living organic wave along the ink ring + gentle ceremonial Preserve swell
     const preserveProgress =
-      this.preserveElapsed >= 0
+      !isExport && this.preserveElapsed >= 0
         ? Math.min(1, this.preserveElapsed / Math.max(0.1, this.preserveDuration))
         : 0;
     const preserveBreath =
-      this.preserveElapsed >= 0 ? Math.sin(preserveProgress * Math.PI) : 0;
+      !isExport && this.preserveElapsed >= 0 ? Math.sin(preserveProgress * Math.PI) : 0;
     const preserveWaveAngle =
       HEPTA_START_ANGLE + preserveProgress * (HEPTA_END_ANGLE - HEPTA_START_ANGLE);
 
-    const waveScale = isMobile ? 0.45 : 1.0;
+    const waveScale = isExport ? 0.55 : isMobile ? 0.45 : 1.0;
     const ringRadiusAt = (angle: number, strandOffset = 0): number => {
       const organicWave =
         (Math.sin(angle * 3.0 + elapsed * 0.48) * (4.2 * unit) +
@@ -1121,7 +1178,7 @@ export class NebulaRenderer {
       const knotR = ringRadiusAt(br.currentAngle);
       const kx = cx + Math.cos(br.currentAngle) * knotR;
       const ky = cy + Math.sin(br.currentAngle) * knotR;
-      const hover = br.hoverIntensity;
+      const hover = isExport ? 0 : br.hoverIntensity;
 
       // Gentle luminous highlight aura behind the hovered branch
       if (hover > 0.01) {
@@ -1330,35 +1387,35 @@ export class NebulaRenderer {
       ctx.restore();
     }
 
-    // 5. BRANCH SPROUT HIGHLIGHT PULSES (crisp expanding luminous ring + area glow synced with the ding!)
-    for (let p = 0; p < this.pulses.length; p++) {
-      const pulse = this.pulses[p];
-      const age = pulse.age;
-      const env = Math.sin(age * Math.PI) * (1 - age * 0.4);
-      const pr = ringRadiusAt(pulse.angle) + pulse.radialOffset * minDim * 0.35;
-      const px = cx + Math.cos(pulse.angle) * pr;
-      const py = cy + Math.sin(pulse.angle) * pr;
+    // 5. BRANCH SPROUT HIGHLIGHT PULSES (live screen only — omitted in static prints/exports)
+    if (!isExport) {
+      for (let p = 0; p < this.pulses.length; p++) {
+        const pulse = this.pulses[p];
+        const age = pulse.age;
+        const env = Math.sin(age * Math.PI) * (1 - age * 0.4);
+        const pr = ringRadiusAt(pulse.angle) + pulse.radialOffset * minDim * 0.35;
+        const px = cx + Math.cos(pulse.angle) * pr;
+        const py = cy + Math.sin(pulse.angle) * pr;
 
-      // Soft luminous area glow around the branch knot
-      const glowR = (28 + age * 72) * unit;
-      const grad = ctx.createRadialGradient(px, py, 2 * unit, px, py, glowR);
-      grad.addColorStop(0, rgbStr(pulse.color, 0.32 * env));
-      grad.addColorStop(0.55, rgbStr(pulse.color, 0.12 * env));
-      grad.addColorStop(1, rgbStr(pulse.color, 0));
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(px, py, glowR, 0, Math.PI * 2);
-      ctx.fill();
+        // Soft luminous area glow around the branch knot
+        const glowR = (28 + age * 72) * unit;
+        const grad = ctx.createRadialGradient(px, py, 2 * unit, px, py, glowR);
+        grad.addColorStop(0, rgbStr(pulse.color, 0.32 * env));
+        grad.addColorStop(0.55, rgbStr(pulse.color, 0.12 * env));
+        grad.addColorStop(1, rgbStr(pulse.color, 0));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(px, py, glowR, 0, Math.PI * 2);
+        ctx.fill();
 
-      // Crisp expanding concentric ripple ring
-      const rippleR = (14 + age * 82) * unit;
-      ctx.beginPath();
-      ctx.arc(px, py, rippleR, 0, Math.PI * 2);
-      ctx.strokeStyle = rgbStr(pulse.color, 0.62 * env);
-      ctx.lineWidth = Math.max(0.8, (2.6 * (1 - age * 0.65)) * unit);
-      ctx.stroke();
+        // Crisp expanding concentric ripple ring
+        const rippleR = (14 + age * 82) * unit;
+        ctx.beginPath();
+        ctx.arc(px, py, rippleR, 0, Math.PI * 2);
+        ctx.strokeStyle = rgbStr(pulse.color, 0.62 * env);
+        ctx.lineWidth = Math.max(0.8, (2.6 * (1 - age * 0.65)) * unit);
+        ctx.stroke();
+      }
     }
-
-    ctx.restore();
   }
 }
