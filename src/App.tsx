@@ -774,7 +774,7 @@ export const App: React.FC = () => {
                     {lines[idx] && (
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center font-poetic text-[22px] sm:text-[27px] leading-snug tracking-[0.015em] py-1 pr-12 pl-12 whitespace-pre overflow-hidden"
+                        className="pointer-events-none absolute inset-0 flex items-center justify-center font-poetic text-[20px] sm:text-[24px] leading-snug tracking-[0.015em] py-1 px-16 sm:px-20 whitespace-pre overflow-hidden"
                       >
                         <span>
                           {lineSegments[idx].map((seg, sIdx) => {
@@ -811,14 +811,14 @@ export const App: React.FC = () => {
                       autoComplete="off"
                       autoCorrect="off"
                       aria-label={`Haiku line ${idx + 1} (${HAIKU_TARGETS[idx]} syllables)`}
-                      className="relative w-full bg-transparent text-center font-poetic text-[22px] sm:text-[27px] leading-snug tracking-[0.015em] text-transparent caret-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 pr-12 pl-12"
+                      className="relative w-full bg-transparent text-center font-poetic text-[20px] sm:text-[24px] leading-snug tracking-[0.015em] text-transparent caret-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 px-16 sm:px-20"
                     />
 
                     {/* Subtle low-contrast syllable counter beside each line */}
                     <div
                       aria-live="polite"
                       data-testid={`syllable-indicator-${idx}`}
-                      className={`absolute right-1 sm:right-2 flex items-center gap-1.5 font-mono-num text-[11px] tracking-wider px-2 py-0.5 transition-all duration-500 select-none ${
+                      className={`absolute right-0 sm:right-1 flex items-center gap-1.5 font-mono-num text-[11px] tracking-wider px-1.5 py-0.5 transition-all duration-500 select-none ${
                         info.isComplete
                           ? 'text-emerald-900/85'
                           : info.isOver
