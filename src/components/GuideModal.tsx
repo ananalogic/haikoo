@@ -84,10 +84,10 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
 
   return (
     <div
-      className={`fixed inset-0 z-50 overflow-hidden bg-white transition-[opacity,translate] duration-[750ms] ease-[cubic-bezier(0.32,0.72,0,1)] ${
+      className={`fixed inset-0 z-50 overflow-hidden bg-white transition-[opacity,translate] duration-[1350ms] ease-in-out ${
         isOpen
           ? 'opacity-100 translate-y-0 pointer-events-auto'
-          : 'opacity-0 translate-y-6 pointer-events-none'
+          : 'opacity-0 translate-y-3 pointer-events-none'
       }`}
       role="dialog"
       aria-modal={isOpen}
@@ -173,7 +173,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
               strokeDasharray={ARC_LENGTH}
               strokeDashoffset={dashOffset}
               style={{
-                transition: 'stroke-dashoffset 850ms cubic-bezier(0.32, 0.72, 0, 1)',
+                transition: 'stroke-dashoffset 1150ms cubic-bezier(0.37, 0, 0.63, 1)',
               }}
             />
           </svg>
@@ -182,12 +182,12 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
           <div className="relative z-10 w-[78%] sm:w-[76%] flex flex-col items-center text-center">
             <div
               key={stepIndex}
-              className="flex flex-col items-center animate-[fadeIn_550ms_ease-out]"
+              className="flex flex-col items-center animate-[fadeIn_900ms_ease-in-out]"
             >
               <h2 className="text-[11px] sm:text-[13px] uppercase tracking-[0.2em] font-normal text-[#2D2D2D]">
                 {currentStep.title}
               </h2>
-              <p className="mt-3 sm:mt-4 text-[12px] sm:text-[13.5px] leading-relaxed text-[#2D2D2D] max-w-[260px] sm:max-w-[300px]">
+              <p className="mt-3 sm:mt-4 text-[12px] sm:text-[13.5px] leading-relaxed text-[#818181] max-w-[260px] sm:max-w-[300px]">
                 {currentStep.body}
               </p>
             </div>
@@ -223,7 +223,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
         <p className="text-[22px] sm:text-[34px] font-light tracking-[0.06em] uppercase text-[#919191] leading-none">
           A Note on Haiko
         </p>
-        <p className="mt-1.5 text-[11px] sm:text-[12.5px] font-light tracking-[0.02em] text-[#919191]">
+        <p className="mt-1.5 text-[11px] sm:text-[12.5px] font-light tracking-[0.02em] text-[#B8B8B8]">
           Words painted into a living ink circle
         </p>
       </div>
