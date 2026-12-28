@@ -674,8 +674,8 @@ export const App: React.FC = () => {
           }`}
         >
           {mode === 'drafting' ? (
-            /* DRAFTING STATE: Pure center safe-zone 3-line editor with subtle syllable indicators */
-            <div className="w-full flex flex-col items-center space-y-2.5 sm:space-y-6">
+            /* DRAFTING STATE: 16px native input scaled to 0.84 on mobile so iOS Safari never auto-zooms on focus */
+            <div className="w-[256px] sm:w-full sm:max-w-2xl scale-[0.84] sm:scale-100 origin-center flex flex-col items-center space-y-3 sm:space-y-6">
               {[0, 1, 2].map((idx) => {
                 const info = syllableInfos[idx];
                 const lineHasText = lines[idx].trim().length > 0;
@@ -683,7 +683,7 @@ export const App: React.FC = () => {
                 return (
                   <div
                     key={idx}
-                    className="relative w-full max-w-[215px] sm:max-w-xl flex items-center justify-center group"
+                    className="relative w-full sm:max-w-xl flex items-center justify-center group"
                   >
                     {/* Always-mounted pixel-aligned text layer synced with input scrollLeft */}
                     {lines[idx] && (
@@ -692,7 +692,7 @@ export const App: React.FC = () => {
                           mirrorRefs.current[idx] = el;
                         }}
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center font-poetic text-[13.5px] sm:text-[24px] leading-snug tracking-[0.005em] sm:tracking-[0.015em] py-1 px-1 sm:px-20 whitespace-pre overflow-hidden"
+                        className="pointer-events-none absolute inset-0 flex items-center justify-center font-poetic text-[16px] sm:text-[24px] leading-snug tracking-[0.005em] sm:tracking-[0.015em] py-1 px-1 sm:px-20 whitespace-pre overflow-hidden"
                       >
                         <span>
                           {lineSegments[idx].map((seg, sIdx) => {
@@ -722,6 +722,10 @@ export const App: React.FC = () => {
                       type="text"
                       value={lines[idx]}
                       onFocus={() => setActiveLine(idx)}
+                      onBlur={() => {
+                        window.scrollTo(0, 0);
+                        window.requestAnimationFrame(() => rendererRef.current?.resize());
+                      }}
                       onChange={(e) => {
                         handleLineChange(idx, e.target.value);
                         syncMirrorScroll(idx, e.currentTarget.scrollLeft);
@@ -735,7 +739,7 @@ export const App: React.FC = () => {
                       autoCorrect="off"
                       enterKeyHint={idx < 2 ? 'next' : 'done'}
                       aria-label={`Haiku line ${idx + 1} (${HAIKU_TARGETS[idx]} syllables)`}
-                      className="relative w-full bg-transparent text-center font-poetic text-[13.5px] sm:text-[24px] leading-snug tracking-[0.005em] sm:tracking-[0.015em] text-transparent caret-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 px-1 sm:px-20"
+                      className="relative w-full bg-transparent text-center font-poetic text-[16px] sm:text-[24px] leading-snug tracking-[0.005em] sm:tracking-[0.015em] text-transparent caret-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 px-1 sm:px-20"
                     />
 
                     {/* Desktop: subtle low-contrast syllable counter beside each line */}
