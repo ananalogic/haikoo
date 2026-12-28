@@ -334,20 +334,31 @@ export class NebulaRenderer {
   private onHoverBranchCallback?: (info: HoveredBranchInfo | null) => void;
 
   private onFrameCallback?: () => void;
+  private resizeObserver: ResizeObserver | null = null;
+  private cssWidth = 1;
+  private cssHeight = 1;
 
   constructor(canvas: HTMLCanvasElement, onFrame?: () => void) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.onFrameCallback = onFrame;
     this.resize();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.resize());
+      this.resizeObserver.observe(this.canvas);
+    }
   }
 
   public resize(): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const vw = window.visualViewport?.width ?? window.innerWidth;
-    const vh = window.visualViewport?.height ?? window.innerHeight;
-    const w = Math.max(1, Math.floor(vw * dpr));
-    const h = Math.max(1, Math.floor(vh * dpr));
+    const rect = this.canvas.getBoundingClientRect();
+    const cssW = Math.max(1, rect.width || window.innerWidth);
+    const cssH = Math.max(1, rect.height || window.innerHeight);
+    this.cssWidth = cssW;
+    this.cssHeight = cssH;
+    const w = Math.max(1, Math.round(cssW * dpr));
+    const h = Math.max(1, Math.round(cssH * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -363,12 +374,12 @@ export class NebulaRenderer {
   } {
     const minDim = Math.min(viewW, viewH);
     const isPortraitMobile = viewW < 560 && viewW < viewH;
-    // On narrow portrait phones, expand ring radius proportionally so 7-syllable lines breathe cleanly inside
-    // while scaling branch reach slightly tighter so branches stay gracefully inside the screen edges
+    // Keep a mathematically true 1:1 circle sized cleanly inside mobile portrait viewports
+    // with balanced side margins for outward category branches
     const baseR = isPortraitMobile
-      ? minDim * 0.405
+      ? minDim * 0.38
       : minDim * (HEPTA_RING_RADIUS + 0.014);
-    const baseReach = isPortraitMobile ? minDim * 0.112 : minDim * 0.14;
+    const baseReach = isPortraitMobile ? minDim * 0.105 : minDim * 0.14;
     const unit = Math.max(0.58, minDim / 780);
     return {
       cx: viewW * 0.5,
@@ -644,6 +655,8 @@ export class NebulaRenderer {
 
   public destroy(): void {
     this.stop();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
   }
 
   private step(now: number): void {
@@ -700,9 +713,8 @@ export class NebulaRenderer {
     }
 
     // Hit-test pointer against active branch knots & outward limb capsules
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const viewW = this.canvas.width / dpr;
-    const viewH = this.canvas.height / dpr;
+    const viewW = this.cssWidth;
+    const viewH = this.cssHeight;
     const minDim = Math.min(viewW, viewH);
     const { cx, cy, baseR } = this.getRingMetrics(viewW, viewH);
 
@@ -807,13 +819,28 @@ export class NebulaRenderer {
     const ctx = this.ctx;
     if (!ctx) return;
 
+    // Ensure backing store always matches the canvas element's exact rendered CSS box (1:1 square pixels)
+    const rect = this.canvas.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = this.canvas.width / dpr;
-    const h = this.canvas.height / dpr;
+    if (rect.width > 0 && rect.height > 0) {
+      const targetW = Math.max(1, Math.round(rect.width * dpr));
+      const targetH = Math.max(1, Math.round(rect.height * dpr));
+      if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+        this.canvas.width = targetW;
+        this.canvas.height = targetH;
+      }
+      this.cssWidth = rect.width;
+      this.cssHeight = rect.height;
+    }
+
+    const w = this.cssWidth;
+    const h = this.cssHeight;
+    const scaleX = this.canvas.width / w;
+    const scaleY = this.canvas.height / h;
     const minDim = Math.min(w, h);
 
     ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
 
     // Pure clean white background
     ctx.globalCompositeOperation = 'source-over';
