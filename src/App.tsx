@@ -5,10 +5,12 @@ import { lookupLexiconFamily, PHRASE_FAMILIES, type ConceptualFamilyId } from '.
 import { NebulaRenderer, type HoveredBranchInfo } from './engine/nebulaRenderer';
 import { extractHaikuVisualState } from './engine/semantics';
 import {
+  installMobileAudioUnlock,
   playBranchDing,
   playBranchHoverHum,
   playPreserveSequence,
   PRESERVE_STEP_MS,
+  unlockAudioOnGesture,
 } from './engine/sound';
 import {
   deleteHaikuFromArchive,
@@ -167,6 +169,11 @@ export const App: React.FC = () => {
     [lines, activeLine, includeActiveWord, mode, masterSeed],
   );
 
+  // Unlock Web Audio on the very first touch/pointer/key gesture for iOS Safari & mobile Chrome
+  useEffect(() => {
+    return installMobileAudioUnlock();
+  }, []);
+
   // Initialize Arrival Ink Renderer & DissolveParticleSystem
   useEffect(() => {
     const nebulaCanvas = nebulaCanvasRef.current;
@@ -191,21 +198,39 @@ export const App: React.FC = () => {
       particles.resize();
     };
     window.addEventListener('resize', handleResize);
+    window.visualViewport?.addEventListener('resize', handleResize);
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      window.visualViewport?.removeEventListener('resize', handleResize);
       renderer.destroy();
       particles.stop();
     };
   }, []);
 
-  // Forward global pointer coordinates to renderer for branch hover detection
+  // Forward global pointer coordinates (hover on desktop, tap-to-preview on touchscreens)
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       if (isArchiveOpen || isDissolving) {
         rendererRef.current?.setPointerPosition(null, null);
         return;
       }
+      rendererRef.current?.setPointerPosition(e.clientX, e.clientY);
+    };
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      if (isArchiveOpen || isDissolving) {
+        rendererRef.current?.setPointerPosition(null, null);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('input, button, aside')) {
+        rendererRef.current?.setPointerPosition(null, null);
+        return;
+      }
+      // On mobile touch, tapping a branch highlights it, glows its words & plays its hum;
+      // tapping empty space clears the highlight cleanly
       rendererRef.current?.setPointerPosition(e.clientX, e.clientY);
     };
     const handlePointerLeave = () => {
@@ -213,9 +238,11 @@ export const App: React.FC = () => {
     };
 
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerdown', handlePointerDown, { passive: true });
     document.addEventListener('mouseleave', handlePointerLeave);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('mouseleave', handlePointerLeave);
     };
   }, [isArchiveOpen, isDissolving]);
@@ -318,6 +345,7 @@ export const App: React.FC = () => {
    */
   const handleCommit = () => {
     if (!hasAnyContent || isDissolving || mode === 'engraved') return;
+    unlockAudioOnGesture();
 
     const now = Date.now();
     const fullVisual = extractHaikuVisualState(lines, {
@@ -572,7 +600,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`relative w-full h-full overflow-hidden select-none bg-white ${
+      className={`relative w-full h-[100dvh] overflow-hidden select-none bg-white ${
         hoveredBranch ? 'cursor-pointer' : ''
       }`}
     >
@@ -583,16 +611,19 @@ export const App: React.FC = () => {
         className="fixed inset-0 w-full h-full pointer-events-none"
       />
 
-      {/* Layer 1: Top-bar minimal logo & Living Branches Archive toggle */}
-      <header className="fixed top-0 left-0 right-0 z-20 flex items-center justify-between px-6 sm:px-10 py-6 pointer-events-none">
+      {/* Layer 1: Top-bar minimal logo & Living Branches Archive toggle (safe-area aware) */}
+      <header
+        style={{ paddingTop: 'max(1.15rem, env(safe-area-inset-top))' }}
+        className="fixed top-0 left-0 right-0 z-20 flex items-center justify-between px-4 sm:px-10 pb-4 pointer-events-none"
+      >
         <div
           aria-label="haiko"
-          className="flex items-center px-2.5 py-1.5 rounded-full text-[#919191] transition-colors duration-300"
+          className="flex items-center px-1.5 sm:px-2.5 py-1.5 rounded-full text-[#919191] transition-colors duration-300"
         >
           {/* Crisp vector SVG rendition of the haiko open-circle wordmark */}
           <svg
             viewBox="0 0 86 26"
-            className="h-[26px] sm:h-[29px] w-auto select-none"
+            className="h-[22px] sm:h-[29px] w-auto select-none"
             fill="none"
             stroke="currentColor"
             strokeWidth="1.65"
@@ -622,7 +653,7 @@ export const App: React.FC = () => {
           type="button"
           onClick={() => setIsArchiveOpen(true)}
           aria-label="Open Living Branches archive"
-          className="pointer-events-auto group flex items-center gap-2.5 px-3.5 py-1.5 rounded-full text-xs tracking-[0.12em] uppercase text-neutral-600 bg-white/70 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
+          className="pointer-events-auto group flex items-center gap-2 sm:gap-2.5 px-3 sm:px-3.5 py-2 sm:py-1.5 rounded-full text-[11px] sm:text-xs tracking-[0.12em] uppercase text-neutral-600 bg-white/75 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
         >
           <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-indigo-900 via-amber-400 to-cyan-400 opacity-80 group-hover:scale-110 transition-transform" />
           <span>Living Branches</span>
@@ -635,15 +666,15 @@ export const App: React.FC = () => {
       </header>
 
       {/* Layer 2: Centered Haiku Writing & Engraved Presentation Stage */}
-      <main className="relative z-10 w-full h-full flex flex-col items-center justify-center px-6">
+      <main className="relative z-10 w-full h-full flex flex-col items-center justify-center px-4 sm:px-6">
         <div
-          className={`w-full max-w-2xl flex flex-col items-center transition-opacity duration-300 ${
+          className={`w-full max-w-[300px] sm:max-w-2xl flex flex-col items-center transition-opacity duration-300 ${
             isDissolving ? 'opacity-0 pointer-events-none' : 'opacity-100'
           }`}
         >
           {mode === 'drafting' ? (
             /* DRAFTING STATE: Pure center safe-zone 3-line editor with subtle syllable indicators */
-            <div className="w-full flex flex-col items-center space-y-5 sm:space-y-6">
+            <div className="w-full flex flex-col items-center space-y-3.5 sm:space-y-6">
               {[0, 1, 2].map((idx) => {
                 const info = syllableInfos[idx];
                 const lineHasText = lines[idx].trim().length > 0;
@@ -651,7 +682,7 @@ export const App: React.FC = () => {
                 return (
                   <div
                     key={idx}
-                    className="relative w-full max-w-xl flex items-center justify-center group"
+                    className="relative w-full max-w-[300px] sm:max-w-xl flex items-center justify-center group"
                   >
                     {/* Always-mounted pixel-aligned text layer synced with input scrollLeft */}
                     {lines[idx] && (
@@ -660,7 +691,7 @@ export const App: React.FC = () => {
                           mirrorRefs.current[idx] = el;
                         }}
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center font-poetic text-[20px] sm:text-[24px] leading-snug tracking-[0.015em] py-1 px-16 sm:px-20 whitespace-pre overflow-hidden"
+                        className="pointer-events-none absolute inset-0 flex items-center justify-center font-poetic text-[15.5px] sm:text-[24px] leading-snug tracking-[0.01em] sm:tracking-[0.015em] py-1 px-2 sm:px-20 whitespace-pre overflow-hidden"
                       >
                         <span>
                           {lineSegments[idx].map((seg, sIdx) => {
@@ -701,15 +732,16 @@ export const App: React.FC = () => {
                       spellCheck={false}
                       autoComplete="off"
                       autoCorrect="off"
+                      enterKeyHint={idx < 2 ? 'next' : 'done'}
                       aria-label={`Haiku line ${idx + 1} (${HAIKU_TARGETS[idx]} syllables)`}
-                      className="relative w-full bg-transparent text-center font-poetic text-[20px] sm:text-[24px] leading-snug tracking-[0.015em] text-transparent caret-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 px-16 sm:px-20"
+                      className="relative w-full bg-transparent text-center font-poetic text-[15.5px] sm:text-[24px] leading-snug tracking-[0.01em] sm:tracking-[0.015em] text-transparent caret-[#2D2D2D] placeholder:text-neutral-300/80 placeholder:italic focus:outline-none selection:bg-neutral-900/10 py-1 px-2 sm:px-20"
                     />
 
-                    {/* Subtle low-contrast syllable counter beside each line */}
+                    {/* Desktop: subtle low-contrast syllable counter beside each line */}
                     <div
                       aria-live="polite"
                       data-testid={`syllable-indicator-${idx}`}
-                      className={`absolute right-0 sm:right-1 flex items-center gap-1.5 font-mono-num text-[11px] tracking-wider px-1.5 py-0.5 transition-all duration-500 select-none ${
+                      className={`hidden sm:flex absolute right-1 items-center gap-1.5 font-mono-num text-[11px] tracking-wider px-1.5 py-0.5 transition-all duration-500 select-none ${
                         info.isComplete
                           ? 'text-emerald-900/85'
                           : info.isOver
@@ -729,6 +761,34 @@ export const App: React.FC = () => {
                   </div>
                 );
               })}
+
+              {/* Mobile: compact centered syllable row cleanly below the 3 lines (zero horizontal collision) */}
+              <div
+                aria-live="polite"
+                className="flex sm:hidden items-center justify-center gap-3 pt-1 font-mono-num text-[10.5px] tracking-wider select-none"
+              >
+                {syllableInfos.map((info, idx) => (
+                  <span
+                    key={idx}
+                    className={`inline-flex items-center gap-1 transition-colors duration-500 ${
+                      info.isComplete
+                        ? 'text-emerald-900/85'
+                        : info.isOver
+                          ? 'text-amber-900/75'
+                          : activeLine === idx
+                            ? 'text-neutral-500/90'
+                            : 'text-neutral-300/80'
+                    }`}
+                  >
+                    {info.isComplete && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-600/75" />
+                    )}
+                    <span>
+                      {info.count}/{info.target}
+                    </span>
+                  </span>
+                ))}
+              </div>
             </div>
           ) : (
             /* ENGRAVED STATE: Read-only presentation with per-character adaptive luminance contrast */
@@ -736,13 +796,13 @@ export const App: React.FC = () => {
               data-testid="engraved-poem"
               className="w-full flex flex-col items-center select-text"
             >
-              <div className="flex flex-col items-center space-y-4 sm:space-y-5 text-center">
+              <div className="flex flex-col items-center space-y-3 sm:space-y-5 text-center">
                 {lines.map((_, lineIdx) => {
                   let runningCharIdx = 0;
                   return (
                     <p
                       key={lineIdx}
-                      className="font-poetic text-[21px] sm:text-[25px] leading-snug tracking-[0.015em] min-h-[1.35em]"
+                      className="font-poetic text-[16px] sm:text-[25px] leading-snug tracking-[0.01em] sm:tracking-[0.015em] min-h-[1.35em]"
                     >
                       {lineSegments[lineIdx].map((seg, segIdx) => {
                         if (seg.isSpace) {
@@ -797,7 +857,7 @@ export const App: React.FC = () => {
               {/* Minimal date stamp beneath engraved haiku */}
               <div
                 data-testid="engraved-datestamp"
-                className="mt-10 flex items-center gap-2 font-mono-num text-[10.5px] tracking-[0.26em] uppercase"
+                className="mt-7 sm:mt-10 flex items-center gap-1.5 sm:gap-2 font-mono-num text-[9.5px] sm:text-[10.5px] tracking-[0.22em] sm:tracking-[0.26em] uppercase"
               >
                 {Array.from(formattedDate).map((ch, idx) => {
                   const key = `meta-${idx}`;
@@ -824,20 +884,23 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Subtle Tactile Action Controls beneath poem */}
-          <div className="mt-12 flex items-center justify-center gap-3.5">
+          {/* Subtle Tactile Action Controls: below the circle on mobile, centered beneath poem on desktop */}
+          <div
+            style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
+            className="fixed bottom-4 left-0 right-0 z-20 flex items-center justify-center gap-3 sm:static sm:bottom-auto sm:mt-12 sm:pb-0 sm:gap-3.5"
+          >
             {mode === 'drafting' && (
               <button
                 type="button"
                 onClick={handleCommit}
                 disabled={!hasAnyContent}
                 data-testid="commit-button"
-                className={`group relative flex items-center gap-2.5 px-5 py-2 rounded-full text-xs uppercase tracking-[0.18em] transition-all duration-500 ${
+                className={`group relative flex items-center gap-2.5 px-5 py-2.5 sm:py-2 rounded-full text-[11px] sm:text-xs uppercase tracking-[0.18em] transition-all duration-500 ${
                   !hasAnyContent
-                    ? 'text-neutral-300 border border-neutral-200/70 cursor-not-allowed opacity-60'
+                    ? 'text-neutral-300 bg-white/80 border border-neutral-200/70 cursor-not-allowed opacity-60'
                     : is575Complete
-                      ? 'text-neutral-800 bg-white/85 border border-emerald-700/30 shadow-sm shadow-emerald-950/8 hover:border-emerald-700/55 hover:shadow-md cursor-pointer'
-                      : 'text-neutral-600 bg-white/75 border border-neutral-900/14 hover:text-neutral-900 hover:border-neutral-900/30 cursor-pointer'
+                      ? 'text-neutral-800 bg-white/90 border border-emerald-700/30 shadow-sm shadow-emerald-950/8 hover:border-emerald-700/55 hover:shadow-md cursor-pointer'
+                      : 'text-neutral-600 bg-white/85 border border-neutral-900/14 hover:text-neutral-900 hover:border-neutral-900/30 cursor-pointer'
                 }`}
               >
                 {is575Complete && (
@@ -855,7 +918,7 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={handleDissolve}
                 data-testid="dissolve-button"
-                className="px-4.5 py-2 rounded-full text-xs uppercase tracking-[0.18em] text-neutral-500 hover:text-neutral-800 bg-white/70 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
+                className="px-4.5 py-2.5 sm:py-2 rounded-full text-[11px] sm:text-xs uppercase tracking-[0.18em] text-neutral-500 hover:text-neutral-800 bg-white/85 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
               >
                 {mode === 'engraved' ? 'New Poem' : 'Dissolve'}
               </button>

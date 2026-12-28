@@ -115,6 +115,7 @@ export function setMasterVolume(value: number): number {
 }
 
 let sharedAudioCtx: AudioContext | null = null;
+let audioUnlockInstalled = false;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -129,6 +130,59 @@ function getAudioContext(): AudioContext | null {
     sharedAudioCtx.resume().catch(() => {});
   }
   return sharedAudioCtx;
+}
+
+/**
+ * Unlocks Web Audio synchronously inside the first mobile touch/key user gesture
+ * (required by iOS Safari & mobile Chrome so subsequent debounced hums play reliably).
+ */
+export function unlockAudioOnGesture(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    // Play a 1-sample silent buffer to satisfy iOS Safari hardware audio unlock
+    const buffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start(0);
+    source.onended = () => {
+      try {
+        source.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    // ignore
+  }
+}
+
+export function installMobileAudioUnlock(): () => void {
+  if (typeof window === 'undefined' || audioUnlockInstalled) return () => {};
+  audioUnlockInstalled = true;
+
+  const onGesture = () => {
+    unlockAudioOnGesture();
+    if (sharedAudioCtx && sharedAudioCtx.state === 'running') {
+      cleanup();
+    }
+  };
+
+  const cleanup = () => {
+    window.removeEventListener('touchstart', onGesture, true);
+    window.removeEventListener('pointerdown', onGesture, true);
+    window.removeEventListener('keydown', onGesture, true);
+    audioUnlockInstalled = false;
+  };
+
+  window.addEventListener('touchstart', onGesture, { capture: true, passive: true });
+  window.addEventListener('pointerdown', onGesture, { capture: true, passive: true });
+  window.addEventListener('keydown', onGesture, { capture: true, passive: true });
+  return cleanup;
 }
 
 /**
@@ -158,20 +212,29 @@ function scheduleCategoryHum(
 
   const activeNotes = motif.notes.slice(0, Math.max(1, Math.min(motif.notes.length, noteCount)));
 
-  // Velvet low-pass filter keeps all voices warm and rounded while letting laptop speakers reproduce the low hum clearly
+  // Detect small mobile speakers which physically roll off sub-220Hz sines;
+  // add warm psychoacoustic 2x/3x cello formants so the low hum reads clearly on phones too.
+  const isCompactDevice = typeof window !== 'undefined' && window.innerWidth < 640;
+  const filterCutoff = isCompactDevice
+    ? Math.min(980, motif.cutoffHz * 2.55)
+    : Math.min(720, motif.cutoffHz * 1.75);
+
   const filter = ctx.createBiquadFilter();
   filter.type = 'lowpass';
-  filter.frequency.setValueAtTime(Math.min(680, motif.cutoffHz * 1.65), startTime);
+  filter.frequency.setValueAtTime(filterCutoff, startTime);
   filter.Q.setValueAtTime(0.6, startTime);
   filter.connect(ctx.destination);
 
   const totalMelodyDur = (activeNotes.length - 1) * motif.noteStepSec + sustainTailSec;
 
-  // 1. Warm legato melodic hum voice (clearly audible on laptop speakers, still soft and meditative)
+  // 1. Warm legato melodic hum voice
   const melGain = ctx.createGain();
   melGain.gain.setValueAtTime(0.0001, startTime);
-  melGain.gain.linearRampToValueAtTime(0.24 * effectiveGain, startTime + 0.16);
-  melGain.gain.setValueAtTime(0.21 * effectiveGain, startTime + (activeNotes.length - 1) * motif.noteStepSec + 0.22);
+  melGain.gain.linearRampToValueAtTime((isCompactDevice ? 0.3 : 0.24) * effectiveGain, startTime + 0.16);
+  melGain.gain.setValueAtTime(
+    (isCompactDevice ? 0.26 : 0.21) * effectiveGain,
+    startTime + (activeNotes.length - 1) * motif.noteStepSec + 0.22,
+  );
   melGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur);
   melGain.connect(filter);
 
@@ -185,15 +248,15 @@ function scheduleCategoryHum(
   }
   melOsc.connect(melGain);
 
-  // 2. Warm octave harmonic body (gives low cello/vocal warmth that translates clearly on small speakers)
+  // 2. Warm octave harmonic body (critical for smartphone micro-speaker audibility via missing-fundamental perception)
   const bodyGain = ctx.createGain();
   bodyGain.gain.setValueAtTime(0.0001, startTime);
-  bodyGain.gain.linearRampToValueAtTime(0.085 * effectiveGain, startTime + 0.2);
+  bodyGain.gain.linearRampToValueAtTime((isCompactDevice ? 0.22 : 0.095) * effectiveGain, startTime + 0.18);
   bodyGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur * 0.92);
   bodyGain.connect(filter);
 
   const bodyOsc = ctx.createOscillator();
-  bodyOsc.type = 'sine';
+  bodyOsc.type = isCompactDevice ? 'triangle' : 'sine';
   bodyOsc.frequency.setValueAtTime(activeNotes[0] * 2.0 * pitchScale, startTime);
   for (let i = 1; i < activeNotes.length; i++) {
     const tNote = startTime + i * motif.noteStepSec;
@@ -204,13 +267,15 @@ function scheduleCategoryHum(
   // 3. Soft low grounding drone beneath the motif
   const droneGain = ctx.createGain();
   droneGain.gain.setValueAtTime(0.0001, startTime);
-  droneGain.gain.linearRampToValueAtTime(0.14 * effectiveGain, startTime + 0.24);
+  droneGain.gain.linearRampToValueAtTime((isCompactDevice ? 0.18 : 0.14) * effectiveGain, startTime + 0.22);
   droneGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur + 0.18);
   droneGain.connect(filter);
 
   const droneOsc = ctx.createOscillator();
   droneOsc.type = 'sine';
-  droneOsc.frequency.setValueAtTime(activeNotes[0] * motif.droneRatio * pitchScale, startTime);
+  // On phone speakers, pitch the drone up one octave (droneRatio * 2) so it remains warm & audible instead of sub-100Hz inaudible rumble
+  const droneMult = isCompactDevice ? motif.droneRatio * 2.0 : motif.droneRatio;
+  droneOsc.frequency.setValueAtTime(activeNotes[0] * droneMult * pitchScale, startTime);
   droneOsc.connect(droneGain);
 
   melOsc.start(startTime);

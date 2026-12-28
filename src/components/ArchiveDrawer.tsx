@@ -421,10 +421,10 @@ const ArchivePoemCard: React.FC<ArchivePoemCardProps> = ({
                     startAnimationLoop();
                   }
                 }}
-                className={`relative w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer touch-none ${
+                className={`relative w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all cursor-pointer touch-none ${
                   phase === 'holding'
                     ? 'opacity-100 text-red-700 bg-red-500/10'
-                    : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-neutral-400 hover:text-red-600 hover:bg-red-500/8'
+                    : 'opacity-55 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 text-neutral-400 hover:text-red-600 hover:bg-red-500/8'
                 }`}
               >
                 {/* 2-second circular progress ring */}
@@ -558,11 +558,15 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
         }`}
       />
 
-      {/* Slide-over drawer */}
+      {/* Slide-over drawer (safe-area aware for notched phones) */}
       <aside
         aria-label="Living Branches Archive"
         aria-hidden={!isOpen}
-        className={`fixed top-0 right-0 z-50 h-full w-full max-w-sm bg-white/92 backdrop-blur-xl border-l border-neutral-900/8 shadow-2xl shadow-neutral-950/8 flex flex-col transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        style={{
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+        }}
+        className={`fixed top-0 right-0 z-50 h-[100dvh] w-full max-w-sm bg-white/94 backdrop-blur-xl border-l border-neutral-900/8 shadow-2xl shadow-neutral-950/8 flex flex-col transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >

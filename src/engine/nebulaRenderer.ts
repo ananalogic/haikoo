@@ -344,12 +344,39 @@ export class NebulaRenderer {
 
   public resize(): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.floor(window.innerWidth * dpr));
-    const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+    const vw = window.visualViewport?.width ?? window.innerWidth;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
+    const w = Math.max(1, Math.floor(vw * dpr));
+    const h = Math.max(1, Math.floor(vh * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
     }
+  }
+
+  private getRingMetrics(viewW: number, viewH: number): {
+    cx: number;
+    cy: number;
+    baseR: number;
+    baseReach: number;
+    unit: number;
+  } {
+    const minDim = Math.min(viewW, viewH);
+    const isPortraitMobile = viewW < 560 && viewW < viewH;
+    // On narrow portrait phones, expand ring radius proportionally so 7-syllable lines breathe cleanly inside
+    // while scaling branch reach slightly tighter so branches stay gracefully inside the screen edges
+    const baseR = isPortraitMobile
+      ? minDim * 0.405
+      : minDim * (HEPTA_RING_RADIUS + 0.014);
+    const baseReach = isPortraitMobile ? minDim * 0.112 : minDim * 0.14;
+    const unit = Math.max(0.58, minDim / 780);
+    return {
+      cx: viewW * 0.5,
+      cy: viewH * 0.5,
+      baseR,
+      baseReach,
+      unit,
+    };
   }
 
   public setSafeZone(drafting: boolean, immediate = false): void {
@@ -677,9 +704,7 @@ export class NebulaRenderer {
     const viewW = this.canvas.width / dpr;
     const viewH = this.canvas.height / dpr;
     const minDim = Math.min(viewW, viewH);
-    const cx = viewW * 0.5;
-    const cy = viewH * 0.5;
-    const baseR = minDim * (HEPTA_RING_RADIUS + 0.014);
+    const { cx, cy, baseR } = this.getRingMetrics(viewW, viewH);
 
     let nextHoveredId: string | null = null;
     let bestDist = Infinity;
@@ -709,7 +734,7 @@ export class NebulaRenderer {
         const closestX = kx + vx * tProj;
         const closestY = ky + vy * tProj;
         const dist = Math.hypot(mx - closestX, my - closestY);
-        const hitThreshold = Math.max(40, minDim * (0.052 + br.gen2Growth * 0.025));
+        const hitThreshold = Math.max(46, minDim * (0.056 + br.gen2Growth * 0.025));
 
         if (dist <= hitThreshold && dist < bestDist) {
           bestDist = dist;
@@ -804,10 +829,7 @@ export class NebulaRenderer {
       return;
     }
 
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const baseR = minDim * (HEPTA_RING_RADIUS + 0.014); // Crisp circular ring with generous center breathing room
-    const unit = minDim / 780;
+    const { cx, cy, baseR, baseReach, unit } = this.getRingMetrics(w, h);
     const fadeOut = 1 - this.dissolveProgress;
     const dissolveExpand = this.dissolveProgress * this.dissolveProgress * minDim * 0.16;
 
@@ -1041,8 +1063,7 @@ export class NebulaRenderer {
       ctx.fillStyle = rgbStr(knotCol, 0.94 * fadeOut);
       ctx.fill();
 
-      const baseReach = minDim * 0.14;
-
+      // 4b. Hierarchical 3-generation branch limbs using responsive `baseReach`
       // Helper to trace & draw an organic curved ink stroke and return sampled anchor points for child generations
       const drawCurvedInkStroke = (
         ox: number,
