@@ -220,18 +220,19 @@ export const App: React.FC = () => {
     };
     const handlePointerDown = (e: PointerEvent) => {
       if (e.pointerType !== 'touch') return;
+      unlockAudioOnGesture();
       if (isArchiveOpen || isDissolving) {
-        rendererRef.current?.setPointerPosition(null, null);
+        rendererRef.current?.clearTouchPin();
         return;
       }
       const target = e.target as HTMLElement | null;
       if (target && target.closest('input, button, aside')) {
-        rendererRef.current?.setPointerPosition(null, null);
+        rendererRef.current?.clearTouchPin();
         return;
       }
-      // On mobile touch, tapping a branch highlights it, glows its words & plays its hum;
-      // tapping empty space clears the highlight cleanly
-      rendererRef.current?.setPointerPosition(e.clientX, e.clientY);
+      // On mobile touch, tapping a branch highlights it, glows its words & plays its hum synchronously;
+      // tapping the same branch again or empty space clears the highlight cleanly
+      rendererRef.current?.handleTouchTap(e.clientX, e.clientY);
     };
     const handlePointerLeave = () => {
       rendererRef.current?.setPointerPosition(null, null);
@@ -854,16 +855,16 @@ export const App: React.FC = () => {
                 })}
               </div>
 
-              {/* Minimal date stamp beneath engraved haiku */}
+              {/* Minimal date stamp beneath engraved haiku (compact so it stays cleanly inside the circle) */}
               <div
                 data-testid="engraved-datestamp"
-                className="mt-7 sm:mt-10 flex items-center gap-1.5 sm:gap-2 font-mono-num text-[9.5px] sm:text-[10.5px] tracking-[0.22em] sm:tracking-[0.26em] uppercase"
+                className="mt-5 sm:mt-8 flex items-center gap-1 sm:gap-1.5 font-mono-num text-[7.5px] sm:text-[8.5px] tracking-[0.16em] sm:tracking-[0.22em] uppercase"
               >
                 {Array.from(formattedDate).map((ch, idx) => {
                   const key = `meta-${idx}`;
                   if (ch === ' ') {
                     return (
-                      <span key={key} className="inline-block w-[0.35em]">
+                      <span key={key} className="inline-block w-[0.28em]">
                         {' '}
                       </span>
                     );
