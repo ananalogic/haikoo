@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getMasterVolume, setMasterVolume } from '../engine/sound';
 import type { SavedHaiku, WordVisualProfile } from '../types';
 
 interface ArchiveDrawerProps {
@@ -479,6 +480,32 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
   onSelectPoem,
   onDeletePoem,
 }) => {
+  const [volume, setVolume] = useState<number>(() => getMasterVolume());
+  const [isVolumeOpen, setIsVolumeOpen] = useState<boolean>(false);
+  const lastNonZeroVolumeRef = useRef<number>(volume > 0 ? volume : 0.75);
+
+  const handleVolumeChange = (next: number) => {
+    const clamped = setMasterVolume(next);
+    setVolume(clamped);
+    if (clamped > 0.02) {
+      lastNonZeroVolumeRef.current = clamped;
+    }
+  };
+
+  const handleVolumeIconClick = () => {
+    if (!isVolumeOpen) {
+      setIsVolumeOpen(true);
+      return;
+    }
+    // Clicking the icon while expanded toggles mute/unmute
+    if (volume > 0.01) {
+      lastNonZeroVolumeRef.current = volume;
+      handleVolumeChange(0);
+    } else {
+      handleVolumeChange(lastNonZeroVolumeRef.current || 0.75);
+    }
+  };
+
   return (
     <>
       {/* Soft backdrop */}
@@ -499,7 +526,7 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
         }`}
       >
         <div className="flex items-center justify-between px-7 pt-7 pb-5 border-b border-neutral-900/6">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-xs uppercase tracking-[0.22em] text-neutral-800 font-medium">
               Living Branches
             </h2>
@@ -507,16 +534,73 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
               {poems.length} {poems.length === 1 ? 'preserved haiku' : 'preserved haikus'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close archive"
-            className="w-8 h-8 rounded-full flex items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-900/5 transition-colors cursor-pointer"
-          >
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <path d="M2 2l10 10M12 2L2 12" strokeLinecap="round" />
-            </svg>
-          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Minimal expandable volume control */}
+            <div
+              onMouseLeave={() => setIsVolumeOpen(false)}
+              className={`flex items-center h-8 rounded-full transition-all duration-300 ease-out ${
+                isVolumeOpen
+                  ? 'bg-neutral-900/[0.045] pr-3 pl-1 gap-2'
+                  : 'bg-transparent px-0 gap-0'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={handleVolumeIconClick}
+                aria-label={isVolumeOpen ? (volume > 0 ? 'Mute hum volume' : 'Unmute hum volume') : 'Adjust hum volume'}
+                title={isVolumeOpen ? (volume > 0 ? 'Mute' : 'Unmute') : 'Volume'}
+                data-testid="volume-toggle"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-900/5 transition-colors cursor-pointer shrink-0"
+              >
+                {volume <= 0.01 ? (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                    <path d="M2.5 6.2h2.4l3.3-2.7v9l-3.3-2.7H2.5V6.2z" strokeLinejoin="round" />
+                    <path d="M11 6l3 4M14 6l-3 4" strokeLinecap="round" />
+                  </svg>
+                ) : volume < 0.5 ? (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                    <path d="M2.5 6.2h2.4l3.3-2.7v9l-3.3-2.7H2.5V6.2z" strokeLinejoin="round" />
+                    <path d="M10.8 6.1a2.6 2.6 0 0 1 0 3.8" strokeLinecap="round" />
+                  </svg>
+                ) : (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                    <path d="M2.5 6.2h2.4l3.3-2.7v9l-3.3-2.7H2.5V6.2z" strokeLinejoin="round" />
+                    <path d="M10.6 6.1a2.6 2.6 0 0 1 0 3.8M12.5 4.4a5 5 0 0 1 0 7.2" strokeLinecap="round" />
+                  </svg>
+                )}
+              </button>
+
+              <div
+                className={`overflow-hidden flex items-center transition-all duration-300 ease-out ${
+                  isVolumeOpen ? 'w-20 opacity-100' : 'w-0 opacity-0 pointer-events-none'
+                }`}
+              >
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={volume}
+                  onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
+                  aria-label="Hum volume slider"
+                  data-testid="volume-slider"
+                  className="haiko-volume-slider w-20"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close archive"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-900/5 transition-colors cursor-pointer"
+            >
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <path d="M2 2l10 10M12 2L2 12" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto stories-scroll px-6 py-5">

@@ -84,6 +84,36 @@ const CATEGORY_MOTIFS: Record<ConceptualFamilyId, CategoryHumMotif> = {
   },
 };
 
+const VOLUME_STORAGE_KEY = 'nebula_haiku_volume_v1';
+
+let masterVolume = (() => {
+  try {
+    if (typeof window === 'undefined') return 0.75;
+    const saved = window.localStorage.getItem(VOLUME_STORAGE_KEY);
+    if (saved !== null) {
+      const parsed = parseFloat(saved);
+      if (!Number.isNaN(parsed)) return Math.max(0, Math.min(1, parsed));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 0.75;
+})();
+
+export function getMasterVolume(): number {
+  return masterVolume;
+}
+
+export function setMasterVolume(value: number): number {
+  masterVolume = Math.max(0, Math.min(1, value));
+  try {
+    window.localStorage.setItem(VOLUME_STORAGE_KEY, String(masterVolume));
+  } catch {
+    // Ignore storage errors
+  }
+  return masterVolume;
+}
+
 let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
@@ -123,22 +153,25 @@ function scheduleCategoryHum(
     sustainTailSec = 1.45,
   } = options;
 
+  const effectiveGain = gainScale * masterVolume;
+  if (effectiveGain <= 0.002) return;
+
   const activeNotes = motif.notes.slice(0, Math.max(1, Math.min(motif.notes.length, noteCount)));
 
-  // Velvet low-pass filter keeps all voices warm, rounded, and strictly in the low-hum spectrum
+  // Velvet low-pass filter keeps all voices warm and rounded while letting laptop speakers reproduce the low hum clearly
   const filter = ctx.createBiquadFilter();
   filter.type = 'lowpass';
-  filter.frequency.setValueAtTime(motif.cutoffHz, startTime);
-  filter.Q.setValueAtTime(0.65, startTime);
+  filter.frequency.setValueAtTime(Math.min(680, motif.cutoffHz * 1.65), startTime);
+  filter.Q.setValueAtTime(0.6, startTime);
   filter.connect(ctx.destination);
 
   const totalMelodyDur = (activeNotes.length - 1) * motif.noteStepSec + sustainTailSec;
 
-  // 1. Warm legato melodic hum voice (smoothly glides across the category's 2–3 motif notes)
+  // 1. Warm legato melodic hum voice (clearly audible on laptop speakers, still soft and meditative)
   const melGain = ctx.createGain();
   melGain.gain.setValueAtTime(0.0001, startTime);
-  melGain.gain.linearRampToValueAtTime(0.056 * gainScale, startTime + 0.18);
-  melGain.gain.setValueAtTime(0.05 * gainScale, startTime + (activeNotes.length - 1) * motif.noteStepSec + 0.22);
+  melGain.gain.linearRampToValueAtTime(0.24 * effectiveGain, startTime + 0.16);
+  melGain.gain.setValueAtTime(0.21 * effectiveGain, startTime + (activeNotes.length - 1) * motif.noteStepSec + 0.22);
   melGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur);
   melGain.connect(filter);
 
@@ -148,16 +181,31 @@ function scheduleCategoryHum(
 
   for (let i = 1; i < activeNotes.length; i++) {
     const tNote = startTime + i * motif.noteStepSec;
-    // Gentle portamento glide between notes for a singing human/cello hum feel
     melOsc.frequency.linearRampToValueAtTime(activeNotes[i] * pitchScale, tNote + 0.08);
   }
   melOsc.connect(melGain);
 
-  // 2. Soft low grounding drone beneath the motif
+  // 2. Warm octave harmonic body (gives low cello/vocal warmth that translates clearly on small speakers)
+  const bodyGain = ctx.createGain();
+  bodyGain.gain.setValueAtTime(0.0001, startTime);
+  bodyGain.gain.linearRampToValueAtTime(0.085 * effectiveGain, startTime + 0.2);
+  bodyGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur * 0.92);
+  bodyGain.connect(filter);
+
+  const bodyOsc = ctx.createOscillator();
+  bodyOsc.type = 'sine';
+  bodyOsc.frequency.setValueAtTime(activeNotes[0] * 2.0 * pitchScale, startTime);
+  for (let i = 1; i < activeNotes.length; i++) {
+    const tNote = startTime + i * motif.noteStepSec;
+    bodyOsc.frequency.linearRampToValueAtTime(activeNotes[i] * 2.0 * pitchScale, tNote + 0.08);
+  }
+  bodyOsc.connect(bodyGain);
+
+  // 3. Soft low grounding drone beneath the motif
   const droneGain = ctx.createGain();
   droneGain.gain.setValueAtTime(0.0001, startTime);
-  droneGain.gain.linearRampToValueAtTime(0.03 * gainScale, startTime + 0.26);
-  droneGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur + 0.15);
+  droneGain.gain.linearRampToValueAtTime(0.14 * effectiveGain, startTime + 0.24);
+  droneGain.gain.exponentialRampToValueAtTime(0.0001, startTime + totalMelodyDur + 0.18);
   droneGain.connect(filter);
 
   const droneOsc = ctx.createOscillator();
@@ -166,9 +214,11 @@ function scheduleCategoryHum(
   droneOsc.connect(droneGain);
 
   melOsc.start(startTime);
+  bodyOsc.start(startTime);
   droneOsc.start(startTime);
   melOsc.stop(startTime + totalMelodyDur + 0.08);
-  droneOsc.stop(startTime + totalMelodyDur + 0.2);
+  bodyOsc.stop(startTime + totalMelodyDur + 0.08);
+  droneOsc.stop(startTime + totalMelodyDur + 0.22);
 }
 
 /**

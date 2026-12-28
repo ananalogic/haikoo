@@ -63,3 +63,37 @@
 .animate-ready-dot {
   animation: gentlePulse 2.6s ease-in-out infinite;
 }
+
+/* Minimal custom range slider for Living Branches volume control */
+.haiko-volume-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2px;
+  border-radius: 9999px;
+  background: rgba(45, 45, 45, 0.18);
+  outline: none;
+  cursor: pointer;
+}
+
+.haiko-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #2d2d2d;
+  border: none;
+  transition: transform 0.18s ease;
+}
+
+.haiko-volume-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.22);
+}
+
+.haiko-volume-slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #2d2d2d;
+  border: none;
+}

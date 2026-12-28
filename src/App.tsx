@@ -256,8 +256,8 @@ export const App: React.FC = () => {
       const next = prev + (perc - prev) * 0.12;
       chromeSmoothedLumRef.current[idx] = next;
 
-      if (idx === 0 && next > 0.95 && modeRef.current === 'drafting') {
-        btn.style.color = 'rgba(155, 155, 162, 0.85)';
+      if (idx === 0 && next > 0.94) {
+        btn.style.color = '';
         btn.style.borderColor = 'transparent';
         btn.style.backgroundColor = 'transparent';
         continue;
@@ -694,15 +694,42 @@ export const App: React.FC = () => {
         className="fixed inset-0 w-full h-full pointer-events-none"
       />
 
-      {/* Layer 1: Top-bar minimal branding & Gradient Stories Archive toggle */}
+      {/* Layer 1: Top-bar minimal logo & Living Branches Archive toggle */}
       <header className="fixed top-0 left-0 right-0 z-20 flex items-center justify-between px-6 sm:px-10 py-6 pointer-events-none">
         <div
           ref={(el) => {
             chromeButtonsRef.current[0] = el;
           }}
-          className="text-[11px] uppercase tracking-[0.26em] text-neutral-400/85 px-3.5 py-1.5 rounded-full backdrop-blur-md border border-transparent transition-colors duration-300"
+          aria-label="haiko"
+          className="flex items-center px-2.5 py-1.5 rounded-full backdrop-blur-md border border-transparent text-[#919191] transition-colors duration-300"
         >
-          Nebula Haiku
+          {/* Crisp vector SVG rendition of the haiko open-circle wordmark */}
+          <svg
+            viewBox="0 0 86 26"
+            className="h-[26px] sm:h-[29px] w-auto select-none"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.65"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            {/* h */}
+            <path d="M 2 2.2 V 23.8" />
+            <path d="M 2 16.5 A 6.6 6.6 0 0 1 15.2 16.5 V 23.8" />
+            {/* a */}
+            <circle cx="28.6" cy="16.8" r="6.9" />
+            <path d="M 35.5 9.9 V 23.8" />
+            {/* i */}
+            <path d="M 43.2 9.9 V 23.8" />
+            <circle cx="43.2" cy="4.2" r="1.05" fill="currentColor" stroke="none" />
+            {/* k */}
+            <path d="M 51 2.2 V 23.8" />
+            <path d="M 51.3 17.1 L 61.2 9.9" />
+            <path d="M 55.0 14.4 L 62.0 23.8" />
+            {/* open-top o (1 o'clock to 11 o'clock) */}
+            <path d="M 79.1 10.9 A 6.9 6.9 0 1 1 71.1 10.9" />
+          </svg>
         </div>
 
         <button
@@ -791,13 +818,13 @@ export const App: React.FC = () => {
                     <div
                       aria-live="polite"
                       data-testid={`syllable-indicator-${idx}`}
-                      className={`absolute right-1 sm:right-2 flex items-center gap-1.5 font-mono-num text-[11px] tracking-wider px-2.5 py-0.5 rounded-full backdrop-blur-sm transition-all duration-500 select-none ${
+                      className={`absolute right-1 sm:right-2 flex items-center gap-1.5 font-mono-num text-[11px] tracking-wider px-2 py-0.5 transition-all duration-500 select-none ${
                         info.isComplete
-                          ? 'text-emerald-900/90 bg-white/80 ring-1 ring-emerald-600/28 shadow-2xs'
+                          ? 'text-emerald-900/85'
                           : info.isOver
-                            ? 'text-amber-900/75 bg-white/75 ring-1 ring-amber-600/20'
+                            ? 'text-amber-900/75'
                             : lineHasText || activeLine === idx
-                              ? 'text-neutral-500/85 bg-white/60'
+                              ? 'text-neutral-500/85'
                               : 'text-neutral-300/70'
                       }`}
                     >
