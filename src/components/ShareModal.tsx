@@ -175,22 +175,6 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       });
       const blob = await canvasToBlob(canvas);
       const filename = slugifyHaikuFilename(lines, `${activeSpec.id}-300dpi`);
-
-      // On mobile browsers where file sharing is supported, open native Save/Share sheet
-      const isMobile = window.matchMedia?.('(pointer: coarse)').matches;
-      if (isMobile && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
-        const file = new File([blob], filename, { type: 'image/png' });
-        if (navigator.canShare({ files: [file] })) {
-          try {
-            await navigator.share({ title: `haiko — ${activeSpec.label}`, files: [file] });
-            showFeedback(`${activeSpec.label} ready`);
-            return;
-          } catch (err) {
-            if (err instanceof Error && err.name === 'AbortError') return;
-          }
-        }
-      }
-
       triggerBlobDownload(blob, filename);
       showFeedback(`${activeSpec.label} 300 DPI PNG saved`);
     } finally {
