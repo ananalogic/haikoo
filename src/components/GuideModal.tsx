@@ -17,7 +17,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 transition-visibility ${
+      className={`fixed inset-0 z-50 overflow-hidden flex items-end sm:items-center justify-center p-0 sm:p-6 ${
         isOpen ? 'pointer-events-auto' : 'pointer-events-none'
       }`}
       role="dialog"
@@ -28,18 +28,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
       {/* Subtle backdrop — fades in and out slowly */}
       <div
         onClick={onClose}
-        className={`fixed inset-0 bg-neutral-950/15 backdrop-blur-[2px] transition-opacity duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`fixed inset-0 bg-neutral-950/15 backdrop-blur-[2px] transition-opacity duration-[850ms] ease-[cubic-bezier(0.32,0.72,0,1)] ${
           isOpen ? 'opacity-100' : 'opacity-0'
         }`}
       />
 
-      {/* Minimalist glass guide card — slides up slowly and retracts at the same pace */}
+      {/* Minimalist glass guide card — glides up slowly and retracts at the exact same pace on mobile & desktop */}
       <div
         style={{ paddingBottom: 'max(1.4rem, env(safe-area-inset-bottom))' }}
-        className={`relative z-10 w-full sm:max-w-[440px] max-h-[86dvh] overflow-y-auto stories-scroll bg-white/95 backdrop-blur-xl border-t sm:border border-neutral-900/10 rounded-t-3xl sm:rounded-3xl shadow-2xl shadow-neutral-950/10 px-6 pt-5 pb-6 flex flex-col gap-5 text-[#2D2D2D] transition-[transform,opacity] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+        className={`relative z-10 w-full sm:max-w-[440px] max-h-[86dvh] overflow-y-auto stories-scroll bg-white/95 backdrop-blur-xl border-t sm:border border-neutral-900/10 rounded-t-3xl sm:rounded-3xl shadow-2xl shadow-neutral-950/10 px-6 pt-5 pb-6 flex flex-col gap-5 text-[#2D2D2D] transition-[transform,opacity] duration-[850ms] ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform ${
           isOpen
             ? 'translate-y-0 opacity-100 sm:scale-100'
-            : 'translate-y-full sm:translate-y-10 opacity-0 sm:scale-[0.985]'
+            : 'translate-y-[105%] sm:translate-y-10 opacity-100 sm:opacity-0 sm:scale-[0.985]'
         }`}
       >
         {/* Header */}
