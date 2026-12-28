@@ -75,8 +75,12 @@ async function main() {
 `;
 
   fs.writeFileSync(outFile, html, 'utf8');
+  // Keep GitHub Pages /docs/index.html synced with the standalone bundle
+  const docsDir = path.join(rootDir, 'docs');
+  fs.mkdirSync(docsDir, { recursive: true });
+  fs.writeFileSync(path.join(docsDir, 'index.html'), html, 'utf8');
   const kb = (Buffer.byteLength(html, 'utf8') / 1024).toFixed(1);
-  console.log(`Built standalone file: ${outFile} (${kb} kB)`);
+  console.log(`Built standalone file: ${outFile} (${kb} kB) and synced docs/index.html`);
 }
 
 main().catch((err) => {
