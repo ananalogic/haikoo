@@ -193,6 +193,31 @@ export function playBranchDing(familyId: ConceptualFamilyId, occurrenceCount = 2
 
 export const PRESERVE_STEP_MS = 680;
 
+const lastHoverPlayMs = new Map<string, number>();
+
+/**
+ * Plays a gentle, whisper-soft preview of a category's melodic low hum when hovering over its branch.
+ */
+export function playBranchHoverHum(familyId: ConceptualFamilyId): void {
+  try {
+    const nowMs = performance.now();
+    const prev = lastHoverPlayMs.get(familyId) ?? 0;
+    if (nowMs - prev < 420) return;
+    lastHoverPlayMs.set(familyId, nowMs);
+
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    scheduleCategoryHum(ctx, familyId, ctx.currentTime, {
+      noteCount: 2,
+      pitchScale: 1.0,
+      gainScale: 0.72,
+      sustainTailSec: 1.2,
+    });
+  } catch {
+    // Gracefully ignore audio restrictions
+  }
+}
+
 /**
  * Plays a serene, lower-register melodic sequence of all categories present in the poem
  * one after the other when the user clicks Preserve.

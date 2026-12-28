@@ -4,7 +4,12 @@ import { DissolveParticleSystem, type GlyphSnapshot } from './engine/dissolvePar
 import { lookupLexiconFamily, PHRASE_FAMILIES, type ConceptualFamilyId } from './engine/lexicon';
 import { NebulaRenderer, type HoveredBranchInfo } from './engine/nebulaRenderer';
 import { extractHaikuVisualState } from './engine/semantics';
-import { playBranchDing, playPreserveSequence, PRESERVE_STEP_MS } from './engine/sound';
+import {
+  playBranchDing,
+  playBranchHoverHum,
+  playPreserveSequence,
+  PRESERVE_STEP_MS,
+} from './engine/sound';
 import {
   deleteHaikuFromArchive,
   loadSavedHaikus,
@@ -279,6 +284,9 @@ export const App: React.FC = () => {
     const renderer = new NebulaRenderer(nebulaCanvas, updateAdaptiveContrast);
     renderer.setOnHoverBranch((info) => {
       setHoveredBranch(info);
+      if (info) {
+        playBranchHoverHum(info.familyId as ConceptualFamilyId);
+      }
     });
     const particles = new DissolveParticleSystem(particleCanvas);
     rendererRef.current = renderer;
@@ -934,7 +942,7 @@ export const App: React.FC = () => {
                 data-testid="dissolve-button"
                 className="px-4.5 py-2 rounded-full text-xs uppercase tracking-[0.18em] text-neutral-500 hover:text-neutral-800 bg-white/45 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
               >
-                {mode === 'engraved' ? 'Dissolve · New Poem' : 'Dissolve'}
+                {mode === 'engraved' ? 'New Poem' : 'Dissolve'}
               </button>
             )}
           </div>

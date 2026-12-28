@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { SavedHaiku, WordVisualProfile } from '../types';
 
 interface ArchiveDrawerProps {
@@ -9,6 +9,27 @@ interface ArchiveDrawerProps {
   onSelectPoem: (poem: SavedHaiku) => void;
   onDeletePoem: (id: string) => void;
 }
+
+const HOLD_DURATION_MS = 2000;
+
+interface CardParticle {
+  homeX: number;
+  homeY: number;
+  x: number;
+  y: number;
+  windVx: number;
+  windVy: number;
+  turbulence: number;
+  delay: number; // staggered left-to-right wind release [0..0.48]
+  size: number;
+  r: number;
+  g: number;
+  b: number;
+  baseAlpha: number;
+  seed: number;
+}
+
+type DeletePhase = 'idle' | 'holding' | 'reversing' | 'scattering' | 'collapsing';
 
 function buildStoryPreviewGradient(tokens: WordVisualProfile[]): string {
   const meaningful = tokens.filter((t) => t.category !== 'function');
@@ -46,6 +67,409 @@ function formatArchiveDate(ts: number): string {
     return new Date(ts).toLocaleDateString();
   }
 }
+
+interface ArchivePoemCardProps {
+  poem: SavedHaiku;
+  isSelected: boolean;
+  onSelect: (poem: SavedHaiku) => void;
+  onDelete: (id: string) => void;
+}
+
+const ArchivePoemCard: React.FC<ArchivePoemCardProps> = ({
+  poem,
+  isSelected,
+  onSelect,
+  onDelete,
+}) => {
+  const [phase, setPhase] = useState<DeletePhase>('idle');
+  const [holdProgress, setHoldProgress] = useState<number>(0);
+
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const textBoxRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const phaseRef = useRef<DeletePhase>('idle');
+  const progressRef = useRef<number>(0);
+  const scatterTimeRef = useRef<number>(0);
+  const particlesRef = useRef<CardParticle[]>([]);
+  const rafRef = useRef<number | null>(null);
+  const lastFrameRef = useRef<number>(0);
+  const collapseTimerRef = useRef<number | null>(null);
+
+  const stopLoop = () => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopLoop();
+      if (collapseTimerRef.current !== null) {
+        window.clearTimeout(collapseTimerRef.current);
+      }
+    };
+  }, []);
+
+  /**
+   * Samples pixels of the poem's 3 lines inside the card into reversible wind-blown ink particles.
+   */
+  const sampleCardParticles = (): CardParticle[] => {
+    const cardEl = cardRef.current;
+    const textEl = textBoxRef.current;
+    const canvas = canvasRef.current;
+    if (!cardEl || !textEl || !canvas) return [];
+
+    const cardRect = cardEl.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(cardRect.width));
+    const h = Math.max(1, Math.floor(cardRect.height));
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+
+    const scratch = document.createElement('canvas');
+    scratch.width = w;
+    scratch.height = h;
+    const sCtx = scratch.getContext('2d', { willReadFrequently: true });
+    if (!sCtx) return [];
+
+    const lineEls = textEl.querySelectorAll<HTMLParagraphElement>('p');
+    lineEls.forEach((pEl, idx) => {
+      const text = poem.lines[idx]?.trim();
+      if (!text) return;
+      const pRect = pEl.getBoundingClientRect();
+      const computed = window.getComputedStyle(pEl);
+      sCtx.font = `${computed.fontStyle} ${computed.fontWeight} ${computed.fontSize} ${computed.fontFamily}`;
+      sCtx.fillStyle = computed.color || '#2D2D2D';
+      sCtx.textBaseline = 'middle';
+      sCtx.textAlign = 'left';
+
+      const lx = pRect.left - cardRect.left;
+      const ly = pRect.top - cardRect.top + pRect.height * 0.5;
+      sCtx.fillText(text, lx, ly, pRect.width);
+    });
+
+    const img = sCtx.getImageData(0, 0, w, h).data;
+    const particles: CardParticle[] = [];
+    const step = 2;
+
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const o = (y * w + x) * 4;
+        const alpha = img[o + 3];
+        if (alpha > 36) {
+          const seed = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+          const rand1 = seed - Math.floor(seed);
+          const seed2 = Math.sin(y * 39.346 + x * 11.135) * 24634.6345;
+          const rand2 = seed2 - Math.floor(seed2);
+
+          // Left-to-right wind stagger so the breeze sweeps naturally across the poem
+          const normX = x / Math.max(1, w);
+          particles.push({
+            homeX: x,
+            homeY: y,
+            x,
+            y,
+            windVx: 48 + rand1 * 76,
+            windVy: -(10 + rand2 * 26) + (rand1 - 0.5) * 18,
+            turbulence: (rand2 - 0.5) * 16,
+            delay: normX * 0.36 + rand1 * 0.14,
+            size: 1.05 + rand1 * 0.85,
+            r: img[o],
+            g: img[o + 1],
+            b: img[o + 2],
+            baseAlpha: alpha / 255,
+            seed: rand1 * Math.PI * 2,
+          });
+        }
+      }
+    }
+
+    return particles;
+  };
+
+  const startAnimationLoop = () => {
+    if (rafRef.current !== null) return;
+    lastFrameRef.current = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameRef.current) / 1000));
+      lastFrameRef.current = now;
+
+      const currentPhase = phaseRef.current;
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      if (currentPhase === 'holding') {
+        progressRef.current = Math.min(1, progressRef.current + (dt * 1000) / HOLD_DURATION_MS);
+        setHoldProgress(progressRef.current);
+
+        if (progressRef.current >= 1) {
+          phaseRef.current = 'scattering';
+          scatterTimeRef.current = 0;
+          setPhase('scattering');
+        }
+      } else if (currentPhase === 'reversing') {
+        progressRef.current = Math.max(0, progressRef.current - dt * 2.35);
+        setHoldProgress(progressRef.current);
+      } else if (currentPhase === 'scattering') {
+        scatterTimeRef.current += dt;
+      }
+
+      if (ctx && canvas) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const pVal = progressRef.current;
+        const particles = particlesRef.current;
+        let maxDisp = 0;
+
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+
+          if (phaseRef.current === 'scattering') {
+            // Wind gust carries every particle swiftly away & dissolves it into air
+            const gust = Math.min(1, scatterTimeRef.current / 0.56);
+            p.x += (p.windVx * 2.1 + 75) * dt;
+            p.y += (p.windVy * 1.45 + Math.sin(scatterTimeRef.current * 7 + p.seed) * p.turbulence) * dt;
+            const alpha = p.baseAlpha * Math.pow(Math.max(0, 1 - gust), 1.45) * 0.85;
+            if (alpha > 0.01) {
+              ctx.globalAlpha = alpha;
+              ctx.fillStyle = `rgb(${p.r}, ${p.g}, ${p.b})`;
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, p.size * 0.65, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          } else {
+            // Holding or Reversing: reversible wind displacement tethered to (homeX, homeY)
+            const localT = Math.max(0, Math.min(1, (pVal - p.delay * 0.65) / 0.72));
+            const eased = localT * localT;
+            const targetX = p.homeX + p.windVx * eased * 0.95;
+            const targetY =
+              p.homeY +
+              p.windVy * eased * 0.85 +
+              Math.sin(pVal * 9 + p.seed) * p.turbulence * eased * 0.45;
+
+            const pullRate = phaseRef.current === 'reversing' ? 11.5 : 8.0;
+            p.x += (targetX - p.x) * (1 - Math.exp(-pullRate * dt));
+            p.y += (targetY - p.y) * (1 - Math.exp(-pullRate * dt));
+
+            const distHome = Math.hypot(p.x - p.homeX, p.y - p.homeY);
+            if (distHome > maxDisp) maxDisp = distHome;
+
+            const alpha = p.baseAlpha * (1 - eased * 0.45);
+            ctx.globalAlpha = Math.max(0.05, alpha);
+            ctx.fillStyle = `rgb(${p.r}, ${p.g}, ${p.b})`;
+            ctx.fillRect(p.x - p.size * 0.5, p.y - p.size * 0.5, p.size, p.size);
+          }
+        }
+        ctx.globalAlpha = 1;
+
+        // Finished recomposing cleanly back to original letters!
+        if (phaseRef.current === 'reversing' && progressRef.current <= 0.001 && maxDisp < 0.75) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          particlesRef.current = [];
+          phaseRef.current = 'idle';
+          setPhase('idle');
+          setHoldProgress(0);
+          stopLoop();
+          return;
+        }
+
+        // Finished wind-scattering away -> smoothly collapse card height so remaining poems realign!
+        if (phaseRef.current === 'scattering' && scatterTimeRef.current >= 0.56) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          phaseRef.current = 'collapsing';
+          setPhase('collapsing');
+          stopLoop();
+          collapseTimerRef.current = window.setTimeout(() => {
+            onDelete(poem.id);
+          }, 420);
+          return;
+        }
+      }
+
+      rafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    rafRef.current = window.requestAnimationFrame(tick);
+  };
+
+  const handleTrashPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (phaseRef.current === 'scattering' || phaseRef.current === 'collapsing') return;
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
+
+    if (particlesRef.current.length === 0) {
+      particlesRef.current = sampleCardParticles();
+    }
+    phaseRef.current = 'holding';
+    setPhase('holding');
+    startAnimationLoop();
+  };
+
+  const handleTrashPointerRelease = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (phaseRef.current !== 'holding') return;
+    phaseRef.current = 'reversing';
+    setPhase('reversing');
+    startAnimationLoop();
+  };
+
+  const gradientCss = buildStoryPreviewGradient(poem.tokens);
+  const isParticleActive = phase !== 'idle';
+  const isCollapsing = phase === 'collapsing';
+
+  // Circular 2-second hold progress ring around trash button
+  const ringRadius = 11;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - holdProgress);
+
+  return (
+    <div
+      className={`grid transition-[grid-template-rows,opacity,margin] duration-420 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        isCollapsing ? 'grid-rows-[0fr] opacity-0 !mb-0' : 'grid-rows-[1fr] opacity-100 mb-3.5'
+      }`}
+    >
+      <div className="overflow-hidden">
+        <div
+          ref={cardRef}
+          onClick={() => {
+            if (phase === 'idle') onSelect(poem);
+          }}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if ((e.key === 'Enter' || e.key === ' ') && phase === 'idle') {
+              e.preventDefault();
+              onSelect(poem);
+            }
+          }}
+          className={`group relative rounded-2xl p-4 transition-all duration-300 cursor-pointer border text-left overflow-hidden ${
+            phase === 'scattering'
+              ? 'opacity-45 border-neutral-900/5 bg-white/30'
+              : isSelected
+                ? 'bg-neutral-900/[0.045] border-neutral-900/20 shadow-sm'
+                : 'bg-white/60 hover:bg-neutral-900/[0.025] border-neutral-900/8 hover:border-neutral-900/16'
+          }`}
+        >
+          {/* Card Header: Swatch, Date, Syllables & 2s Hold-to-Delete Trash Button */}
+          <div className="relative z-10 flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="w-6 h-6 rounded-full shadow-inner ring-1 ring-black/8 shrink-0"
+                style={{ background: gradientCss }}
+              />
+              <span className="text-[10px] uppercase tracking-[0.16em] text-neutral-400 font-mono-num">
+                {formatArchiveDate(poem.createdAt)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] text-neutral-400/80 font-mono-num tracking-wider">
+                {poem.syllables.join('·')}
+              </span>
+              <button
+                type="button"
+                aria-label="Hold 2 seconds to delete saved haiku"
+                title="Hold 2s to dissolve & delete"
+                data-testid={`delete-poem-${poem.id}`}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={handleTrashPointerDown}
+                onPointerUp={handleTrashPointerRelease}
+                onPointerCancel={handleTrashPointerRelease}
+                className={`relative w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer touch-none ${
+                  phase === 'holding'
+                    ? 'opacity-100 text-red-700 bg-red-500/10'
+                    : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-neutral-400 hover:text-red-600 hover:bg-red-500/8'
+                }`}
+              >
+                {/* 2-second circular progress ring */}
+                {holdProgress > 0.005 && (
+                  <svg
+                    width="28"
+                    height="28"
+                    viewBox="0 0 28 28"
+                    className="absolute inset-0 -rotate-90 pointer-events-none"
+                  >
+                    <circle
+                      cx="14"
+                      cy="14"
+                      r={ringRadius}
+                      fill="none"
+                      stroke="rgba(185, 28, 28, 0.16)"
+                      strokeWidth="1.6"
+                    />
+                    <circle
+                      cx="14"
+                      cy="14"
+                      r={ringRadius}
+                      fill="none"
+                      stroke="rgba(185, 28, 28, 0.78)"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeDasharray={ringCircumference}
+                      strokeDashoffset={ringOffset}
+                    />
+                  </svg>
+                )}
+
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 14 14"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                >
+                  <path
+                    d="M2.5 4h9M5.2 4V2.6c0-.4.3-.7.7-.7h2.2c.4 0 .7.3.7.7V4M4 4l.6 7.4c0 .5.4.9.9.9h3c.5 0 .9-.4.9-.9L10 4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          {/* Haiku lines (hidden cleanly while reversible wind-particle canvas takes over) */}
+          <div
+            ref={textBoxRef}
+            className={`font-poetic text-[15px] leading-relaxed text-[#2D2D2D] space-y-0.5 pl-0.5 transition-opacity duration-100 ${
+              isParticleActive ? 'opacity-0' : 'opacity-100'
+            }`}
+          >
+            {poem.lines.map((line, i) => (
+              <p key={i} className="truncate">
+                {line.trim() || <span className="text-neutral-300 italic">—</span>}
+              </p>
+            ))}
+          </div>
+
+          {/* Reversible Wind-Blown Particle Dissolution Canvas */}
+          <canvas
+            ref={canvasRef}
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 w-full h-full z-20 ${
+              isParticleActive ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
   isOpen,
@@ -95,7 +519,7 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto stories-scroll px-6 py-5 space-y-3.5">
+        <div className="flex-1 overflow-y-auto stories-scroll px-6 py-5">
           {poems.length === 0 ? (
             <div className="h-56 flex flex-col items-center justify-center text-center px-6">
               <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-indigo-950/15 via-amber-300/25 to-sky-300/25 mb-3.5" />
@@ -107,82 +531,15 @@ export const ArchiveDrawer: React.FC<ArchiveDrawerProps> = ({
               </p>
             </div>
           ) : (
-            poems.map((poem) => {
-              const isSelected = poem.id === activePoemId;
-              const gradientCss = buildStoryPreviewGradient(poem.tokens);
-              return (
-                <div
-                  key={poem.id}
-                  onClick={() => onSelectPoem(poem)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelectPoem(poem);
-                    }
-                  }}
-                  className={`group relative rounded-2xl p-4 transition-all duration-300 cursor-pointer border text-left ${
-                    isSelected
-                      ? 'bg-neutral-900/[0.045] border-neutral-900/20 shadow-sm'
-                      : 'bg-white/60 hover:bg-neutral-900/[0.025] border-neutral-900/8 hover:border-neutral-900/16'
-                  }`}
-                >
-                  {/* Unique Gradient Story ribbon */}
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className="w-6 h-6 rounded-full shadow-inner ring-1 ring-black/8 shrink-0"
-                        style={{ background: gradientCss }}
-                      />
-                      <span className="text-[10px] uppercase tracking-[0.16em] text-neutral-400 font-mono-num">
-                        {formatArchiveDate(poem.createdAt)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-neutral-400/80 font-mono-num tracking-wider">
-                        {poem.syllables.join('·')}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="Delete saved haiku"
-                        title="Delete poem"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeletePoem(poem.id);
-                        }}
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-full flex items-center justify-center text-neutral-400 hover:text-red-600 hover:bg-red-500/10 transition-all cursor-pointer"
-                      >
-                        <svg
-                          width="12"
-                          height="12"
-                          viewBox="0 0 14 14"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.4"
-                        >
-                          <path
-                            d="M2.5 4h9M5.2 4V2.6c0-.4.3-.7.7-.7h2.2c.4 0 .7.3.7.7V4M4 4l.6 7.4c0 .5.4.9.9.9h3c.5 0 .9-.4.9-.9L10 4"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Haiku lines */}
-                  <div className="font-poetic text-[15px] leading-relaxed text-[#2D2D2D] space-y-0.5 pl-0.5">
-                    {poem.lines.map((line, i) => (
-                      <p key={i} className="truncate">
-                        {line.trim() || <span className="text-neutral-300 italic">—</span>}
-                      </p>
-                    ))}
-                  </div>
-                </div>
-              );
-            })
+            poems.map((poem) => (
+              <ArchivePoemCard
+                key={poem.id}
+                poem={poem}
+                isSelected={poem.id === activePoemId}
+                onSelect={onSelectPoem}
+                onDelete={onDeletePoem}
+              />
+            ))
           )}
         </div>
       </aside>
