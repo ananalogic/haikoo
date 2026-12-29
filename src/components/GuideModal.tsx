@@ -585,21 +585,21 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
                 : 'opacity-0 duration-[140ms]'
             }`}
           >
-            {/* Fixed-height text slot so the buttons never jump up or down between steps */}
-            <div className="h-[138px] sm:h-[176px] w-full flex flex-col items-center justify-center">
+            {/* Generous fixed-height text slot so buttons stay 100% locked vertically on mobile & desktop */}
+            <div className="h-[180px] sm:h-[196px] shrink-0 w-full flex flex-col items-center justify-center overflow-hidden">
               <div
                 key={stepIndex}
                 className="flex flex-col items-center animate-[fadeIn_900ms_ease-in-out]"
               >
                 <h2
                   ref={titleRef}
-                  className="text-[13px] sm:text-[17px] uppercase tracking-[0.22em] font-normal text-[#2D2D2D]"
+                  className="text-[12.5px] sm:text-[17px] uppercase tracking-[0.22em] font-normal text-[#2D2D2D]"
                 >
                   {currentStep.title}
                 </h2>
                 <p
                   ref={bodyRef}
-                  className="mt-3.5 sm:mt-5 text-[14px] sm:text-[17px] leading-relaxed text-[#818181] max-w-[275px] sm:max-w-[400px]"
+                  className="mt-3 sm:mt-5 text-[13px] sm:text-[17px] leading-[1.55] sm:leading-relaxed text-[#818181] max-w-[265px] sm:max-w-[400px]"
                 >
                   {currentStep.body}
                 </p>
@@ -607,7 +607,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             </div>
 
             {/* Home-style pill buttons locked cleanly below the fixed text slot */}
-            <div className="mt-6 sm:mt-8 flex items-center justify-center gap-3 sm:gap-3.5">
+            <div className="mt-4 sm:mt-8 shrink-0 flex items-center justify-center gap-2.5 sm:gap-3.5">
               <button
                 type="button"
                 onClick={handleCloseWithOutro}
