@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 interface GuideModalProps {
   isOpen: boolean;
@@ -9,6 +9,22 @@ interface OnboardingStep {
   title: string;
   body: string;
 }
+
+interface InkParticle {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  delay: number;
+  duration: number;
+  size: number;
+  seed: number;
+  swirlAmp: number;
+  color: string;
+  maxAlpha: number;
+}
+
+type GuidePhase = 'closed' | 'forming' | 'open' | 'dissolving';
 
 const STEPS: readonly OnboardingStep[] = [
   {
@@ -35,6 +51,7 @@ const RING_CX = 210;
 const RING_CY = 210;
 const START_ANGLE = -Math.PI / 3;
 const END_ANGLE = (4 * Math.PI) / 3;
+const ARC_SPAN = END_ANGLE - START_ANGLE;
 const ARC_LENGTH = 2 * Math.PI * RING_RADIUS * (300 / 360);
 
 const START_X = (RING_CX + RING_RADIUS * Math.cos(START_ANGLE)).toFixed(2);
@@ -45,20 +62,260 @@ const OPEN_ARC_PATH = `M ${START_X} ${START_Y} A ${RING_RADIUS} ${RING_RADIUS} 0
 
 export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
   const [stepIndex, setStepIndex] = useState<number>(0);
+  const [phase, setPhase] = useState<GuidePhase>('closed');
+  const [ringVisible, setRingVisible] = useState<boolean>(false);
+  const [backdropVisible, setBackdropVisible] = useState<boolean>(false);
 
-  // Reset cleanly to step 1 whenever the note opens
+  const ringContainerRef = useRef<HTMLDivElement | null>(null);
+  const particleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const phaseRef = useRef<GuidePhase>('closed');
+
+  const stopAnimation = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  /**
+   * Builds ~460 larger ink dust particles along the 1-to-11 open circle,
+   * either coalescing inward ('forming') or sweeping outward ('dissolving').
+   */
+  const runParticleTransition = useCallback(
+    (mode: 'forming' | 'dissolving', activeProgress: number, onDone?: () => void) => {
+      stopAnimation();
+
+      const canvas = particleCanvasRef.current;
+      const container = ringContainerRef.current;
+      if (!canvas || !container) {
+        onDone?.();
+        return;
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        onDone?.();
+        return;
+      }
+
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(vw * dpr);
+      canvas.height = Math.round(vh * dpr);
+
+      const rect = container.getBoundingClientRect();
+      const boxSize = Math.max(260, rect.width || 420);
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const radiusPx = (RING_RADIUS / 420) * boxSize;
+
+      const count = 460;
+      const particles: InkParticle[] = [];
+
+      for (let i = 0; i < count; i++) {
+        const u = i / (count - 1);
+        const angle = START_ANGLE + u * ARC_SPAN;
+        const ringX = cx + Math.cos(angle) * radiusPx;
+        const ringY = cy + Math.sin(angle) * radiusPx;
+
+        // Deterministic organic scatter so the burst feels natural and wide
+        const s1 = Math.sin(i * 12.9898 + 4.1414) * 43758.5453;
+        const r1 = s1 - Math.floor(s1);
+        const s2 = Math.sin(i * 78.233 + 1.618) * 24634.6345;
+        const r2 = s2 - Math.floor(s2);
+        const s3 = Math.sin(i * 39.346 + 9.21) * 19532.4211;
+        const r3 = s3 - Math.floor(s3);
+
+        // Wide, dramatic radial + breezy dispersion across the viewport
+        const scatterDist = (0.26 + Math.pow(r1, 0.85) * 0.44) * boxSize;
+        const scatterAngle = angle + (r2 - 0.5) * 1.45;
+        const outerX =
+          ringX +
+          Math.cos(scatterAngle) * scatterDist +
+          (mode === 'dissolving' ? 28 + r3 * 64 : -(18 + r3 * 48));
+        const outerY =
+          ringY +
+          Math.sin(scatterAngle) * scatterDist -
+          (18 + r2 * 56);
+
+        const isActiveArc = u <= activeProgress + 0.01;
+        // Larger, expressive ink droplets (1.9px - 5.2px)
+        const baseSize = isActiveArc ? 2.1 + Math.pow(r2, 1.2) * 3.1 : 1.7 + Math.pow(r2, 1.3) * 2.6;
+
+        particles.push({
+          startX: mode === 'forming' ? outerX : ringX,
+          startY: mode === 'forming' ? outerY : ringY,
+          endX: mode === 'forming' ? ringX : outerX,
+          endY: mode === 'forming' ? ringY : outerY,
+          delay: u * 0.36 + r3 * 0.16,
+          duration: 1.15 + r1 * 0.48,
+          size: baseSize,
+          seed: r1 * Math.PI * 2,
+          swirlAmp: (r2 - 0.5) * 56,
+          color: isActiveArc ? '#525252' : '#A8A8A8',
+          maxAlpha: isActiveArc ? 0.92 : 0.72,
+        });
+      }
+
+      const startTime = performance.now();
+      let midTriggered = false;
+
+      const tick = (now: number) => {
+        const elapsed = (now - startTime) / 1000;
+
+        if (mode === 'forming' && !midTriggered && elapsed >= 1.05) {
+          midTriggered = true;
+          setRingVisible(true);
+          phaseRef.current = 'open';
+          setPhase('open');
+        } else if (mode === 'dissolving' && !midTriggered && elapsed >= 0.85) {
+          midTriggered = true;
+          setBackdropVisible(false);
+        }
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, vw, vh);
+
+        // For forming: fade settled particles cleanly into the crisp SVG ring
+        const formGlobalFade =
+          mode === 'forming'
+            ? elapsed < 1.25
+              ? 1
+              : Math.max(0, 1 - (elapsed - 1.25) / 0.85)
+            : 1;
+
+        let anyVisible = false;
+
+        if (formGlobalFade > 0.005) {
+          for (let i = 0; i < particles.length; i++) {
+            const p = particles[i];
+            const localT = (elapsed - p.delay) / p.duration;
+            if (localT <= 0) {
+              if (mode === 'dissolving') {
+                // Keep particles sitting on the ring until their staggered wind release begins
+                anyVisible = true;
+                ctx.globalAlpha = p.maxAlpha * 0.88;
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(p.startX, p.startY, p.size * 0.72, 0, Math.PI * 2);
+                ctx.fill();
+              }
+              continue;
+            }
+
+            const clamped = Math.min(1, localT);
+
+            if (mode === 'forming') {
+              // Decelerate smoothly onto the circle while decaying swirl
+              const ease = 1 - Math.pow(1 - clamped, 3.2);
+              const remaining = 1 - ease;
+              const curlX = Math.sin(elapsed * 2.0 + p.seed) * p.swirlAmp * remaining;
+              const curlY = Math.cos(elapsed * 1.7 + p.seed * 1.3) * p.swirlAmp * remaining;
+
+              const x = p.startX + (p.endX - p.startX) * ease + curlX;
+              const y = p.startY + (p.endY - p.startY) * ease + curlY;
+              const fadeIn = Math.min(1, clamped * 2.8);
+              const alpha = p.maxAlpha * fadeIn * formGlobalFade;
+              const radius = p.size * (0.52 + 0.58 * remaining);
+
+              if (alpha > 0.01) {
+                anyVisible = true;
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            } else {
+              // Dissolving outro: accelerate gracefully outward on the breeze and fade to void
+              const ease = Math.pow(clamped, 1.55);
+              const curlX = Math.sin(elapsed * 2.2 + p.seed) * p.swirlAmp * ease;
+              const curlY = Math.cos(elapsed * 1.85 + p.seed * 1.25) * p.swirlAmp * ease;
+
+              const x = p.startX + (p.endX - p.startX) * ease + curlX;
+              const y = p.startY + (p.endY - p.startY) * ease + curlY;
+              const alpha = p.maxAlpha * Math.pow(Math.max(0, 1 - clamped), 1.45);
+              const radius = p.size * (0.72 + 0.45 * Math.sin(clamped * Math.PI * 0.7)) * (1 - clamped * 0.45);
+
+              if (alpha > 0.01 && radius > 0.2) {
+                anyVisible = true;
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          }
+        }
+
+        const maxDuration = mode === 'forming' ? 2.15 : 1.95;
+        if (elapsed < maxDuration || anyVisible) {
+          rafRef.current = window.requestAnimationFrame(tick);
+        } else {
+          ctx.clearRect(0, 0, vw, vh);
+          rafRef.current = null;
+          onDone?.();
+        }
+      };
+
+      rafRef.current = window.requestAnimationFrame(tick);
+    },
+    [stopAnimation],
+  );
+
+  // Trigger big particle-forming intro whenever isOpen flips true
   useEffect(() => {
     if (isOpen) {
       setStepIndex(0);
+      setRingVisible(false);
+      phaseRef.current = 'forming';
+      setPhase('forming');
+      // Let DOM mount & measure container before launching particles
+      const frame = window.requestAnimationFrame(() => {
+        setBackdropVisible(true);
+        runParticleTransition('forming', 1 / STEPS.length);
+      });
+      return () => window.cancelAnimationFrame(frame);
     }
-  }, [isOpen]);
 
-  // Keyboard navigation: Escape closes, ArrowRight advances, ArrowLeft goes back
+    // External close cleanup
+    if (phaseRef.current !== 'dissolving') {
+      stopAnimation();
+      setRingVisible(false);
+      setBackdropVisible(false);
+      phaseRef.current = 'closed';
+      setPhase('closed');
+    }
+  }, [isOpen, runParticleTransition, stopAnimation]);
+
+  // Cleanup RAF on unmount
+  useEffect(() => stopAnimation, [stopAnimation]);
+
+  // Symmetric particle-dissolving outro before invoking parent onClose
+  const handleCloseWithOutro = useCallback(() => {
+    if (phaseRef.current === 'dissolving' || phaseRef.current === 'closed') return;
+    phaseRef.current = 'dissolving';
+    setPhase('dissolving');
+    setRingVisible(false);
+
+    const activeProgress = (stepIndex + 1) / STEPS.length;
+    runParticleTransition('dissolving', activeProgress, () => {
+      phaseRef.current = 'closed';
+      setPhase('closed');
+      setBackdropVisible(false);
+      onClose();
+    });
+  }, [stepIndex, runParticleTransition, onClose]);
+
+  // Keyboard navigation: Escape triggers dissolving outro, arrows step through the wheel
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || phase === 'dissolving') return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        handleCloseWithOutro();
       } else if (e.key === 'ArrowRight') {
         setStepIndex((prev) => (prev < STEPS.length - 1 ? prev + 1 : 0));
       } else if (e.key === 'ArrowLeft') {
@@ -67,14 +324,16 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, phase, handleCloseWithOutro]);
 
   const currentStep = STEPS[stepIndex];
   const isLastStep = stepIndex === STEPS.length - 1;
   const progress = (stepIndex + 1) / STEPS.length;
   const dashOffset = ARC_LENGTH * (1 - progress);
+  const isMounted = isOpen || phase !== 'closed';
 
   const handleNext = () => {
+    if (phase === 'dissolving') return;
     if (isLastStep) {
       setStepIndex(0);
     } else {
@@ -82,22 +341,37 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
     }
   };
 
+  if (!isMounted) return null;
+
   return (
     <div
-      className={`fixed inset-0 z-50 overflow-hidden bg-white transition-[opacity,translate] duration-[1350ms] ease-in-out ${
-        isOpen
-          ? 'opacity-100 translate-y-0 pointer-events-auto'
-          : 'opacity-0 translate-y-3 pointer-events-none'
+      className={`fixed inset-0 z-50 overflow-hidden ${
+        phase === 'dissolving' ? 'pointer-events-none' : 'pointer-events-auto'
       }`}
       role="dialog"
-      aria-modal={isOpen}
-      aria-hidden={!isOpen}
+      aria-modal={phase !== 'dissolving'}
       aria-label="A Note on Haiko"
     >
+      {/* Pure white canvas backdrop that fades gently in & out */}
+      <div
+        className={`fixed inset-0 bg-white transition-opacity duration-[900ms] ease-in-out ${
+          backdropVisible ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+
+      {/* Full-viewport particle canvas so big ink droplets sweep freely across the whole screen */}
+      <canvas
+        ref={particleCanvasRef}
+        aria-hidden="true"
+        className="fixed inset-0 w-full h-full pointer-events-none z-30"
+      />
+
       {/* Top header keeping the quiet haiko mark */}
       <div
         style={{ paddingTop: 'max(1.15rem, env(safe-area-inset-top))' }}
-        className="fixed top-0 left-0 right-0 z-20 flex items-center justify-between px-4 sm:px-10 pb-4 pointer-events-none"
+        className={`fixed top-0 left-0 right-0 z-20 flex items-center justify-between px-4 sm:px-10 pb-4 pointer-events-none transition-opacity duration-[700ms] ease-in-out ${
+          backdropVisible ? 'opacity-100' : 'opacity-0'
+        }`}
       >
         <div
           aria-label="haiko"
@@ -128,12 +402,19 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
       </div>
 
       {/* Centered Dynamic Open-Circle Onboarding Wheel (30% larger) */}
-      <div className="w-full h-full flex items-center justify-center px-3 sm:px-6 pb-16 sm:pb-0">
-        <div className="relative w-[min(92vw,420px)] h-[min(92vw,420px)] sm:w-[min(78vh,600px)] sm:h-[min(78vh,600px)] flex items-center justify-center">
+      <div className="relative z-10 w-full h-full flex items-center justify-center px-3 sm:px-6 pb-16 sm:pb-0">
+        <div
+          ref={ringContainerRef}
+          className="relative w-[min(92vw,420px)] h-[min(92vw,420px)] sm:w-[min(78vh,600px)] sm:h-[min(78vh,600px)] flex items-center justify-center"
+        >
           {/* Open-top circle track + smooth clockwise stepping-stone progress arc */}
           <svg
             viewBox="0 0 420 420"
-            className="absolute inset-0 w-full h-full overflow-visible pointer-events-none"
+            className={`absolute inset-0 w-full h-full overflow-visible pointer-events-none transition-opacity ease-in-out ${
+              ringVisible
+                ? 'opacity-100 duration-[950ms]'
+                : 'opacity-0 duration-[320ms]'
+            }`}
             aria-hidden="true"
           >
             {/* Subtle full 1-to-11 open ring track */}
@@ -160,7 +441,13 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
           </svg>
 
           {/* Centered onboarding copy & home-style pill buttons inside the circle */}
-          <div className="relative z-10 w-[80%] sm:w-[78%] flex flex-col items-center text-center">
+          <div
+            className={`relative z-10 w-[80%] sm:w-[78%] flex flex-col items-center text-center transition-[opacity,translate] ease-in-out ${
+              ringVisible
+                ? 'opacity-100 translate-y-0 duration-[950ms]'
+                : 'opacity-0 translate-y-2 duration-[320ms]'
+            }`}
+          >
             <div
               key={stepIndex}
               className="flex flex-col items-center animate-[fadeIn_900ms_ease-in-out]"
@@ -177,7 +464,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             <div className="mt-8 sm:mt-12 flex items-center justify-center gap-3 sm:gap-3.5">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCloseWithOutro}
                 data-testid="guide-write-button"
                 className="px-4.5 sm:px-5 py-2.5 sm:py-2 rounded-full text-[11px] sm:text-xs uppercase tracking-[0.18em] text-neutral-500 hover:text-neutral-800 bg-white/85 backdrop-blur-md border border-neutral-900/10 hover:border-neutral-900/25 transition-all duration-300 cursor-pointer"
               >
@@ -199,7 +486,9 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
       {/* Bottom-left editorial title & subtitle */}
       <div
         style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
-        className="fixed bottom-0 left-0 z-20 px-6 sm:px-10 pointer-events-none select-none"
+        className={`fixed bottom-0 left-0 z-20 px-6 sm:px-10 pointer-events-none select-none transition-opacity duration-[700ms] ease-in-out ${
+          backdropVisible ? 'opacity-100' : 'opacity-0'
+        }`}
       >
         <p className="text-[22px] sm:text-[34px] font-light tracking-[0.06em] uppercase text-[#919191] leading-none">
           A Note on Haiko
