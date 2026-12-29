@@ -60,6 +60,128 @@ const END_X = (RING_CX + RING_RADIUS * Math.cos(END_ANGLE)).toFixed(2);
 const END_Y = (RING_CY + RING_RADIUS * Math.sin(END_ANGLE)).toFixed(2);
 const OPEN_ARC_PATH = `M ${START_X} ${START_Y} A ${RING_RADIUS} ${RING_RADIUS} 0 1 1 ${END_X} ${END_Y}`;
 
+/**
+ * Rasterizes a DOM text element (single-line heading or wrapped paragraph) into
+ * drifting ink dust particles positioned identically on screen so text forms &
+ * dissipates in sync with the open-circle ink particles.
+ */
+function sampleElementTextParticles(
+  el: HTMLElement | null,
+  mode: 'forming' | 'dissolving',
+  boxSize: number,
+  colorHex: string,
+  uppercase: boolean,
+): InkParticle[] {
+  if (!el) return [];
+  const rawText = (el.textContent ?? '').trim();
+  if (!rawText) return [];
+  const text = uppercase ? rawText.toUpperCase() : rawText;
+
+  const rect = el.getBoundingClientRect();
+  const w = Math.ceil(rect.width);
+  const h = Math.ceil(rect.height);
+  if (w <= 4 || h <= 4) return [];
+
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  const oCtx = off.getContext('2d');
+  if (!oCtx) return [];
+
+  const computed = window.getComputedStyle(el);
+  const fontSize = parseFloat(computed.fontSize) || 15;
+  const lineHeight = parseFloat(computed.lineHeight) || fontSize * 1.6;
+  const letterSpacing = parseFloat(computed.letterSpacing) || 0;
+
+  oCtx.font = `${computed.fontStyle} ${computed.fontWeight} ${computed.fontSize} ${computed.fontFamily}`;
+  oCtx.fillStyle = colorHex;
+  oCtx.textAlign = 'center';
+  oCtx.textBaseline = 'middle';
+
+  // Word-wrap lines to match the rendered element width
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    const extraSpacing = letterSpacing > 0 ? (candidate.length - 1) * letterSpacing : 0;
+    if (current && oCtx.measureText(candidate).width + extraSpacing > w + 2) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) lines.push(current);
+
+  const totalTextH = lines.length * lineHeight;
+  const startY = Math.max(lineHeight * 0.5, (h - totalTextH) * 0.5 + lineHeight * 0.5);
+
+  lines.forEach((line, idx) => {
+    const y = startY + idx * lineHeight;
+    if (letterSpacing > 0.5) {
+      // Draw spaced uppercase characters individually so heading particles match tracking
+      const chars = Array.from(line);
+      const widths = chars.map((c) => oCtx.measureText(c).width);
+      const totalW =
+        widths.reduce((acc, cw) => acc + cw, 0) + Math.max(0, chars.length - 1) * letterSpacing;
+      let cx = w * 0.5 - totalW * 0.5;
+      oCtx.textAlign = 'left';
+      chars.forEach((ch, cIdx) => {
+        oCtx.fillText(ch, cx, y);
+        cx += widths[cIdx] + letterSpacing;
+      });
+      oCtx.textAlign = 'center';
+    } else {
+      oCtx.fillText(line, w * 0.5, y);
+    }
+  });
+
+  const data = oCtx.getImageData(0, 0, w, h).data;
+  const particles: InkParticle[] = [];
+  const step = 3;
+
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      const alpha = data[(y * w + x) * 4 + 3];
+      if (alpha < 48) continue;
+
+      const s1 = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+      const r1 = s1 - Math.floor(s1);
+      const s2 = Math.sin(y * 39.346 + x * 11.135) * 24634.6345;
+      const r2 = s2 - Math.floor(s2);
+      const s3 = Math.sin((x + y) * 27.13) * 19532.4211;
+      const r3 = s3 - Math.floor(s3);
+
+      const homeX = rect.left + x;
+      const homeY = rect.top + y;
+      const normX = x / Math.max(1, w);
+
+      // Drift outward on the same breezy curl field as the ring particles
+      const driftX = (mode === 'dissolving' ? 42 + r1 * 115 : -(36 + r1 * 96)) + (r2 - 0.5) * 44;
+      const driftY = -(24 + r2 * 82) + (r3 - 0.5) * 40;
+      const outerX = homeX + driftX * (boxSize / 520);
+      const outerY = homeY + driftY * (boxSize / 520);
+
+      particles.push({
+        startX: mode === 'forming' ? outerX : homeX,
+        startY: mode === 'forming' ? outerY : homeY,
+        endX: mode === 'forming' ? homeX : outerX,
+        endY: mode === 'forming' ? homeY : outerY,
+        delay: normX * 0.28 + r3 * 0.14,
+        duration: 1.0 + r1 * 0.46,
+        size: 1.25 + r2 * 1.45,
+        seed: r1 * Math.PI * 2,
+        swirlAmp: (r2 - 0.5) * 34,
+        color: colorHex,
+        maxAlpha: Math.min(0.92, (alpha / 255) * 0.92),
+      });
+    }
+  }
+
+  return particles;
+}
+
 export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
   const [stepIndex, setStepIndex] = useState<number>(0);
   const [phase, setPhase] = useState<GuidePhase>('closed');
@@ -67,6 +189,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
   const [backdropVisible, setBackdropVisible] = useState<boolean>(false);
 
   const ringContainerRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const bodyRef = useRef<HTMLParagraphElement | null>(null);
   const particleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const phaseRef = useRef<GuidePhase>('closed');
@@ -79,7 +203,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
   }, []);
 
   /**
-   * Builds ~460 larger ink dust particles along the 1-to-11 open circle,
+   * Builds ink dust particles for both the 1-to-11 open circle AND the step title/body text,
    * either coalescing inward ('forming') or sweeping outward ('dissolving').
    */
   const runParticleTransition = useCallback(
@@ -120,7 +244,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
         const ringX = cx + Math.cos(angle) * radiusPx;
         const ringY = cy + Math.sin(angle) * radiusPx;
 
-        // Deterministic organic scatter so the burst feels natural and wide
         const s1 = Math.sin(i * 12.9898 + 4.1414) * 43758.5453;
         const r1 = s1 - Math.floor(s1);
         const s2 = Math.sin(i * 78.233 + 1.618) * 24634.6345;
@@ -128,7 +251,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
         const s3 = Math.sin(i * 39.346 + 9.21) * 19532.4211;
         const r3 = s3 - Math.floor(s3);
 
-        // Wide, dramatic radial + breezy dispersion across the viewport
         const scatterDist = (0.26 + Math.pow(r1, 0.85) * 0.44) * boxSize;
         const scatterAngle = angle + (r2 - 0.5) * 1.45;
         const outerX =
@@ -141,8 +263,9 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
           (18 + r2 * 56);
 
         const isActiveArc = u <= activeProgress + 0.01;
-        // Larger, expressive ink droplets (1.9px - 5.2px)
-        const baseSize = isActiveArc ? 2.1 + Math.pow(r2, 1.2) * 3.1 : 1.7 + Math.pow(r2, 1.3) * 2.6;
+        const baseSize = isActiveArc
+          ? 2.1 + Math.pow(r2, 1.2) * 3.1
+          : 1.7 + Math.pow(r2, 1.3) * 2.6;
 
         particles.push({
           startX: mode === 'forming' ? outerX : ringX,
@@ -158,6 +281,23 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
           maxAlpha: isActiveArc ? 0.92 : 0.72,
         });
       }
+
+      // Include title & body text particles so text forms and dissipates identically to the circle
+      const titleParticles = sampleElementTextParticles(
+        titleRef.current,
+        mode,
+        boxSize,
+        '#2D2D2D',
+        true,
+      );
+      const bodyParticles = sampleElementTextParticles(
+        bodyRef.current,
+        mode,
+        boxSize,
+        '#818181',
+        false,
+      );
+      particles.push(...titleParticles, ...bodyParticles);
 
       const startTime = performance.now();
       let midTriggered = false;
@@ -178,7 +318,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, vw, vh);
 
-        // For forming: fade settled particles cleanly into the crisp SVG ring
         const formGlobalFade =
           mode === 'forming'
             ? elapsed < 1.25
@@ -194,7 +333,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             const localT = (elapsed - p.delay) / p.duration;
             if (localT <= 0) {
               if (mode === 'dissolving') {
-                // Keep particles sitting on the ring until their staggered wind release begins
                 anyVisible = true;
                 ctx.globalAlpha = p.maxAlpha * 0.88;
                 ctx.fillStyle = p.color;
@@ -208,7 +346,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             const clamped = Math.min(1, localT);
 
             if (mode === 'forming') {
-              // Decelerate smoothly onto the circle while decaying swirl
               const ease = 1 - Math.pow(1 - clamped, 3.2);
               const remaining = 1 - ease;
               const curlX = Math.sin(elapsed * 2.0 + p.seed) * p.swirlAmp * remaining;
@@ -229,7 +366,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
                 ctx.fill();
               }
             } else {
-              // Dissolving outro: accelerate gracefully outward on the breeze and fade to void
               const ease = Math.pow(clamped, 1.55);
               const curlX = Math.sin(elapsed * 2.2 + p.seed) * p.swirlAmp * ease;
               const curlY = Math.cos(elapsed * 1.85 + p.seed * 1.25) * p.swirlAmp * ease;
@@ -237,7 +373,10 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
               const x = p.startX + (p.endX - p.startX) * ease + curlX;
               const y = p.startY + (p.endY - p.startY) * ease + curlY;
               const alpha = p.maxAlpha * Math.pow(Math.max(0, 1 - clamped), 1.45);
-              const radius = p.size * (0.72 + 0.45 * Math.sin(clamped * Math.PI * 0.7)) * (1 - clamped * 0.45);
+              const radius =
+                p.size *
+                (0.72 + 0.45 * Math.sin(clamped * Math.PI * 0.7)) *
+                (1 - clamped * 0.45);
 
               if (alpha > 0.01 && radius > 0.2) {
                 anyVisible = true;
@@ -273,7 +412,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
       setRingVisible(false);
       phaseRef.current = 'forming';
       setPhase('forming');
-      // Let DOM mount & measure container before launching particles
       const frame = window.requestAnimationFrame(() => {
         setBackdropVisible(true);
         runParticleTransition('forming', 1 / STEPS.length);
@@ -281,7 +419,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
       return () => window.cancelAnimationFrame(frame);
     }
 
-    // External close cleanup
     if (phaseRef.current !== 'dissolving') {
       stopAnimation();
       setRingVisible(false);
@@ -294,20 +431,22 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
   // Cleanup RAF on unmount
   useEffect(() => stopAnimation, [stopAnimation]);
 
-  // Symmetric particle-dissolving outro before invoking parent onClose
+  // Symmetric particle-dissolving outro (ring + text) before invoking parent onClose
   const handleCloseWithOutro = useCallback(() => {
     if (phaseRef.current === 'dissolving' || phaseRef.current === 'closed') return;
-    phaseRef.current = 'dissolving';
-    setPhase('dissolving');
-    setRingVisible(false);
-
     const activeProgress = (stepIndex + 1) / STEPS.length;
+
+    // Sample ring & text particles BEFORE hiding the DOM elements
     runParticleTransition('dissolving', activeProgress, () => {
       phaseRef.current = 'closed';
       setPhase('closed');
       setBackdropVisible(false);
       onClose();
     });
+
+    phaseRef.current = 'dissolving';
+    setPhase('dissolving');
+    setRingVisible(false);
   }, [stepIndex, runParticleTransition, onClose]);
 
   // Keyboard navigation: Escape triggers dissolving outro, arrows step through the wheel
@@ -413,11 +552,10 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             className={`absolute inset-0 w-full h-full overflow-visible pointer-events-none transition-opacity ease-in-out ${
               ringVisible
                 ? 'opacity-100 duration-[950ms]'
-                : 'opacity-0 duration-[320ms]'
+                : 'opacity-0 duration-[180ms]'
             }`}
             aria-hidden="true"
           >
-            {/* Subtle full 1-to-11 open ring track */}
             <path
               d={OPEN_ARC_PATH}
               fill="none"
@@ -425,7 +563,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
               strokeWidth="1.25"
               strokeLinecap="round"
             />
-            {/* Dynamic clockwise stepping-stone progress arc */}
             <path
               d={OPEN_ARC_PATH}
               fill="none"
@@ -440,28 +577,37 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             />
           </svg>
 
-          {/* Centered onboarding copy & home-style pill buttons inside the circle */}
+          {/* Centered onboarding copy & locked-position home-style pill buttons inside the circle */}
           <div
-            className={`relative z-10 w-[80%] sm:w-[78%] flex flex-col items-center text-center transition-[opacity,translate] ease-in-out ${
+            className={`relative z-10 w-[80%] sm:w-[78%] flex flex-col items-center text-center transition-opacity ease-in-out ${
               ringVisible
-                ? 'opacity-100 translate-y-0 duration-[950ms]'
-                : 'opacity-0 translate-y-2 duration-[320ms]'
+                ? 'opacity-100 duration-[950ms]'
+                : 'opacity-0 duration-[140ms]'
             }`}
           >
-            <div
-              key={stepIndex}
-              className="flex flex-col items-center animate-[fadeIn_900ms_ease-in-out]"
-            >
-              <h2 className="text-[13px] sm:text-[17px] uppercase tracking-[0.22em] font-normal text-[#2D2D2D]">
-                {currentStep.title}
-              </h2>
-              <p className="mt-3.5 sm:mt-5 text-[14px] sm:text-[17px] leading-relaxed text-[#818181] max-w-[275px] sm:max-w-[400px]">
-                {currentStep.body}
-              </p>
+            {/* Fixed-height text slot so the buttons never jump up or down between steps */}
+            <div className="h-[138px] sm:h-[176px] w-full flex flex-col items-center justify-center">
+              <div
+                key={stepIndex}
+                className="flex flex-col items-center animate-[fadeIn_900ms_ease-in-out]"
+              >
+                <h2
+                  ref={titleRef}
+                  className="text-[13px] sm:text-[17px] uppercase tracking-[0.22em] font-normal text-[#2D2D2D]"
+                >
+                  {currentStep.title}
+                </h2>
+                <p
+                  ref={bodyRef}
+                  className="mt-3.5 sm:mt-5 text-[14px] sm:text-[17px] leading-relaxed text-[#818181] max-w-[275px] sm:max-w-[400px]"
+                >
+                  {currentStep.body}
+                </p>
+              </div>
             </div>
 
-            {/* Home-style pill buttons inside the circle */}
-            <div className="mt-8 sm:mt-12 flex items-center justify-center gap-3 sm:gap-3.5">
+            {/* Home-style pill buttons locked cleanly below the fixed text slot */}
+            <div className="mt-6 sm:mt-8 flex items-center justify-center gap-3 sm:gap-3.5">
               <button
                 type="button"
                 onClick={handleCloseWithOutro}
